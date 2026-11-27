@@ -1,5 +1,7 @@
 use balls::huff_formatter;
-use balls::parser::{error_printing::print_errors, lexer, parser, types::resolve_span_span};
+use balls::parser::error_printing::{print_errors, print_lex_errors, print_semantic_errors};
+use balls::parser::types::{resolve_span_span, Span};
+use balls::parser::{lexer, parser};
 use balls::scheduling::astar::AStarScheduler;
 use balls::scheduling::schedulers::{Dijkstra, Guessooor};
 use balls::transformer::analysis::{validate_and_get_symbols, Symbol, Symbols};
@@ -86,22 +88,34 @@ fn main() {
         std::process::exit(1);
     }
 
+    if let Some(message) = huff_formatter::validate_format_params(args.comment, args.indent) {
+        eprintln!("{message}");
+        std::process::exit(1);
+    }
+
     let file_path = &args.file_path;
-    let src = std::fs::read_to_string(file_path).unwrap();
+    let src = std::fs::read_to_string(file_path).unwrap_or_else(|err| {
+        eprintln!("Failed to read {file_path}: {err}");
+        std::process::exit(1);
+    });
 
     let start = Instant::now();
-    let lex_out = lexer::lex(src.as_str());
-
-    // TODO: Proper lexer error handling
-    let spanned_tokens = lex_out.unwrap();
-
-    let tokens: Vec<_> = spanned_tokens.iter().map(|t| t.inner.clone()).collect();
-
-    let (maybe_ast_nodes, errs) = parser::parse_tokens(tokens.clone());
-
-    let errored = print_errors(&src, file_path, errs, |tok_span| {
-        resolve_span_span(tok_span, &spanned_tokens)
+    let spanned_tokens = lexer::lex(&src).unwrap_or_else(|errors| {
+        print_lex_errors(&src, file_path, errors);
+        std::process::exit(1);
     });
+
+    let tokens = spanned_tokens.iter().map(|t| t.inner.clone()).collect();
+    let (maybe_ast_nodes, errs) = parser::parse_tokens(tokens);
+    let eof = src.chars().count();
+    let resolve = |span: &Span| {
+        if span.start >= spanned_tokens.len() {
+            eof..eof
+        } else {
+            resolve_span_span(span, &spanned_tokens)
+        }
+    };
+    let errored = print_errors(&src, file_path, errs, resolve);
 
     if errored {
         std::process::exit(1);
@@ -109,7 +123,10 @@ fn main() {
     let parse_lex_time = start.elapsed().as_secs_f64();
 
     if let Some(ast_nodes) = maybe_ast_nodes {
-        let symbols: Symbols = validate_and_get_symbols(ast_nodes).unwrap();
+        let symbols: Symbols = validate_and_get_symbols(ast_nodes).unwrap_or_else(|errors| {
+            print_semantic_errors(&src, file_path, errors, resolve);
+            std::process::exit(1);
+        });
 
         let mut ball_macros: Vec<String> = Vec::new();
 

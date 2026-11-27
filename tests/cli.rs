@@ -72,3 +72,59 @@ fn syntax_diagnostics_go_to_stderr() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("Unexpected token"), "{stderr}");
 }
+
+#[test]
+fn malformed_source_reports_a_diagnostic() {
+    for (source, message, location) in [
+        ("fn INCOMPLETE() {", "Unexpected EOF", "1:18"),
+        (
+            "fn INCOMPLETE() {\n// última línea 🧪\n",
+            "Unexpected EOF",
+            "2:19",
+        ),
+        ("fn BAD() { MISSING() }", "MISSING", "1:12"),
+        ("fn BAD() { @ }", "Unexpected character", "1:12"),
+    ] {
+        let output = compile_source(source, &[]);
+        assert!(!output.status.success(), "{source}: {output:?}");
+        assert!(output.stdout.is_empty(), "{source}: {output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(message), "{source}: {stderr}");
+        assert!(
+            stderr.contains(&format!("input.balls:{location}")),
+            "{source}: {stderr}"
+        );
+        assert!(!stderr.contains("panicked"), "{source}: {stderr}");
+    }
+}
+
+#[test]
+fn multiple_outputs_report_macro_and_count() {
+    let source = "fn PAIR(a, b) -> (a, b) {}\nfn CALLER() { PAIR(1, 2) }";
+    let output = compile_source(source, &[]);
+    assert!(!output.status.success(), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("PAIR") && stderr.contains("2 outputs"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("input.balls:2:15"), "{stderr}");
+    assert!(!stderr.contains("panicked"), "{stderr}");
+}
+
+#[test]
+fn invalid_format_arguments_report_a_diagnostic() {
+    let output = compile_source("fn EMPTY() {}", &["--comment", "3"]);
+    assert!(!output.status.success(), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("comment") && stderr.contains("minimum (16)"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("panicked"), "{stderr}");
+
+    let output = compile_source("fn EMPTY() {}", &["--indent", "4", "--comment", "16"]);
+    assert!(output.status.success(), "{output:?}");
+}

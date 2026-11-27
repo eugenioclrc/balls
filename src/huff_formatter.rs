@@ -9,7 +9,9 @@ use crate::transformer::ir_gen::ValueSource;
 const MIN_EXTRA_SIZE: usize = 12;
 
 pub fn validate_format_params(comment_start: usize, indent: usize) -> Option<String> {
-    let min_comment_start = indent + MIN_EXTRA_SIZE;
+    let Some(min_comment_start) = indent.checked_add(MIN_EXTRA_SIZE) else {
+        return Some(format!("Specified indent ({indent}) is too large"));
+    };
     if comment_start < min_comment_start {
         Some(format!(
             "Specified comment start ({}) below minimum ({})",
@@ -44,7 +46,7 @@ pub fn format_with_stack_comments(
         func.outputs.len()
     );
 
-    let main_width = comment_start - indent;
+    let main_width = comment_start.saturating_sub(indent);
     let indent = " ".repeat(indent);
 
     let mut stack: Vec<String> = func
@@ -154,4 +156,14 @@ pub fn format_with_stack_comments(
     out.push('}');
 
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_format_params;
+
+    #[test]
+    fn validate_format_params_handles_overflow() {
+        assert!(validate_format_params(32, usize::MAX).is_some());
+    }
 }
