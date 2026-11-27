@@ -3,7 +3,7 @@
 use crate::parser::ast::{Expr, Function, HuffMacro, MacroArg};
 use crate::parser::Spanned;
 use crate::scheduling::ir::{CompNode, CompNodeId, IRGraph};
-use crate::transformer::analysis::{Symbol, Symbols};
+use crate::transformer::analysis::{Symbol, Symbols, ERROR_BUILTIN};
 use crate::transformer::std_evm::Op;
 use std::collections::HashMap;
 use std::fmt::Debug;
@@ -15,6 +15,8 @@ pub enum ValueSource {
     MacroInvoke(String, Vec<MacroArg>),
     MacroArg(MacroArg),
     HuffConst(String),
+    /// A Huff builtin pushed as written, such as `__ERROR(PanicError)`.
+    Builtin(String),
 }
 
 impl ValueSource {
@@ -50,6 +52,7 @@ impl ValueSource {
 
             Self::MacroArg(arg) => arg.huff_repr(),
             Self::HuffConst(ident) => format!("[{}]", ident),
+            Self::Builtin(text) => text.clone(),
         }
     }
 }
@@ -159,6 +162,19 @@ fn graph_expr(ctx: &mut SemanticContext, symbols: &Symbols, expr: &Expr) -> Comp
             macro_args,
             stack_args,
         } => {
+            if ident.inner == ERROR_BUILTIN {
+                let [Spanned {
+                    inner: Expr::Var(name),
+                    ..
+                }] = stack_args.inner.as_slice()
+                else {
+                    unreachable!("validated {ERROR_BUILTIN} call")
+                };
+                return ctx.add_node(
+                    CompNode::lone(true),
+                    ValueSource::Builtin(format!("{ERROR_BUILTIN}({name})")),
+                );
+            }
             let arg_ids: Vec<_> = stack_args
                 .inner
                 .iter()

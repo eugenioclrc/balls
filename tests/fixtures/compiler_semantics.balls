@@ -14,3 +14,7 @@ fn INNER() -> (out) {
 fn DELTA(a, b) -> (out) {
     out = diff(b, a)
 }
+
+fn PANIC_SELECTOR() -> (out) {
+    out = __ERROR(PanicError)
+}

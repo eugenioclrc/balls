@@ -172,6 +172,24 @@ fn keyword_prefix_is_part_of_identifier() {
 }
 
 #[test]
+fn error_builtin_is_pushed_as_written() {
+    let output = compile_source(
+        "extern REQUIRE_WITH() stack(2, 0) writes(CONTROL_FLOW)
+         fn CHECK(x) -> () { REQUIRE_WITH(x, __ERROR(PanicError)) }",
+        &[],
+    );
+    assert!(output.status.success(), "{output:?}");
+    let huff = String::from_utf8(output.stdout).unwrap();
+    assert!(huff.contains("    __ERROR(PanicError) "), "{huff}");
+
+    for call in ["__ERROR()", "__ERROR(0x1)", "__ERROR<y>(PanicError)"] {
+        let output = compile_source(&format!("fn BAD<y>() -> (e) {{ e = {call} }}"), &[]);
+        assert!(!output.status.success(), "{call}: {output:?}");
+        assert!(output.stdout.is_empty(), "{call}: {output:?}");
+    }
+}
+
+#[test]
 #[ignore = "requires Huff Neo (hnc)"]
 fn huff_neo_executes_generated_code() {
     let source =
@@ -205,9 +223,13 @@ fn huff_neo_executes_generated_code() {
             report.contains("\"name\": \"TEST_DELTA\""),
             "{scheduler}: {report}"
         );
+        assert!(
+            report.contains("\"name\": \"TEST_PANIC_SELECTOR\""),
+            "{scheduler}: {report}"
+        );
         assert_eq!(
             report.matches("\"passed\": true").count(),
-            2,
+            3,
             "{scheduler}: {report}"
         );
     }

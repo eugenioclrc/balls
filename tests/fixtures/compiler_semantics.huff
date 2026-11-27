@@ -1,3 +1,5 @@
+#define error PanicError(uint256)
+
 #define macro MAIN() = takes(0) returns(0) {
     stop
 }
@@ -17,5 +19,14 @@
     0x00 0x00 revert
 
     match_delta:
+    stop
+}
+
+#define test TEST_PANIC_SELECTOR() = takes(0) returns(0) {
+    PANIC_SELECTOR()
+    0xbe20788c00000000000000000000000000000000000000000000000000000000 eq match_panic_selector jumpi
+    0x00 0x00 revert
+
+    match_panic_selector:
     stop
 }

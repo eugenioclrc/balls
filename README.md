@@ -128,6 +128,13 @@ reasonable times for larger examples such as `permit_ma.balls`.
 
 A lower depth can exclude schedules that are available at a higher depth.
 
+**Custom errors**
+
+`__ERROR(PanicError)` emits Huff Neo's builtin, which pushes the error selector in the high bytes
+of the word. Define the error in Huff with `#define error PanicError(uint256)`. Huff Neo does not
+accept `__ERROR` as a macro argument, so pass it on the stack, as in
+`REQUIRE_WITH(x, __ERROR(PanicError))`.
+
 ## Proving the minimum number of SWAPs
 
 The proof mode counts `SWAP` instructions emitted by BALLS for each macro. It executes each IR

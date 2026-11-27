@@ -109,6 +109,7 @@ pub fn format_with_stack_comments(
                             ValueSource::Op(_) => format!("{}({})", op_repr, args.join(", ")),
                             ValueSource::MacroArg(arg) => arg.balls_repr(),
                             ValueSource::HuffConst(ident) => ident.clone(),
+                            ValueSource::Builtin(text) => text.clone(),
                             ValueSource::TopLevelInput(_) => panic!(
                                 "Invalid instruction sequence, top-level-input cannot be comp"
                             ),

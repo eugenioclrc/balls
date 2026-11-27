@@ -6,6 +6,9 @@ use crate::parser::Spanned;
 use std::collections::BTreeMap;
 use std::fmt::Debug;
 
+/// Huff Neo's builtin that pushes an error selector. Huff checks that the error is defined.
+pub const ERROR_BUILTIN: &str = "__ERROR";
+
 #[derive(Debug, Clone)]
 pub enum SemanticError {
     DuplicateTopLevelIdentifier(String, Span, Span),
@@ -148,6 +151,32 @@ fn validate_expression(
             macro_args,
             stack_args,
         } => {
+            if ident.inner == ERROR_BUILTIN {
+                let names = stack_args
+                    .inner
+                    .iter()
+                    .filter(|arg| matches!(arg.inner, Expr::Var(_)))
+                    .count();
+                if names != 1 || stack_args.inner.len() != 1 {
+                    errors.push(SemanticError::CallArgumentMismatch(
+                        1,
+                        names,
+                        "error name".into(),
+                        ident.inner.clone(),
+                        expr.span.clone(),
+                    ));
+                }
+                if !macro_args.inner.is_empty() {
+                    errors.push(SemanticError::CallArgumentMismatch(
+                        0,
+                        macro_args.inner.len(),
+                        "macro".into(),
+                        ident.inner.clone(),
+                        expr.span.clone(),
+                    ));
+                }
+                return;
+            }
             let maybe_symbol = top_level_symbols.get(&ident.inner);
             if let Some(symbol) = maybe_symbol {
                 match &symbol.inner {
@@ -413,6 +442,9 @@ fn collect_calls<'a>(expr: &'a Expr, calls: &mut Vec<&'a Spanned<String>>) {
         ident, stack_args, ..
     } = expr
     {
+        if ident.inner == ERROR_BUILTIN {
+            return;
+        }
         calls.push(ident);
         for arg in stack_args.inner.iter() {
             collect_calls(&arg.inner, calls);
