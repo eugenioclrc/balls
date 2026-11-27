@@ -5,7 +5,7 @@ use std::{
 
 use super::{verify_swap_witness, IRGraph, State, Step, WitnessError};
 
-const FORMAT_VERSION: &str = "oracle-closure-v1";
+pub const FORMAT_VERSION: &str = "oracle-closure-v1";
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum CertificateError {

@@ -377,10 +377,11 @@ pub struct SatSearch {
     pub reason: Option<String>,
 }
 
-struct Scratch(PathBuf);
+/// A uniquely named scratch directory, removed with its contents on drop.
+pub struct Scratch(pub PathBuf);
 
 impl Scratch {
-    fn new(dir: &Path) -> Result<Self, SatError> {
+    pub fn new(dir: &Path) -> Result<Self, SatError> {
         static ID: AtomicUsize = AtomicUsize::new(0);
         fs::create_dir_all(dir)?;
         loop {

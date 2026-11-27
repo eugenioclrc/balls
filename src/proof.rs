@@ -1,5 +1,7 @@
-use balls::scheduling::exact::certificate::{decode_witness, encode_witness};
-use balls::scheduling::exact::sat::{prove_min_swaps_sat, verify_sat_proof, ENCODING_VERSION};
+use balls::scheduling::exact::certificate::{decode_witness, encode_witness, FORMAT_VERSION};
+use balls::scheduling::exact::sat::{
+    prove_min_swaps_sat, verify_sat_proof, Scratch, ENCODING_VERSION,
+};
 use balls::scheduling::exact::{
     prove_min_swaps, prove_min_swaps_with_certificate, verify_oracle_certificate,
     verify_swap_witness, OracleCertificate, ProofStatus, SwapSearch,
@@ -10,9 +12,8 @@ use balls::transformer::ir_gen::{gen_ir, ValueSource};
 use clap::{Args, ValueEnum};
 use std::error::Error;
 use std::fs;
-use std::io::{self, ErrorKind};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 const BUNDLE_VERSION: &str = "balls-swap-proof-v1";
 const DEFAULT_MAX_STATES: usize = 100_000;
@@ -35,7 +36,7 @@ impl Backend {
 
     fn encoding(self) -> &'static str {
         match self {
-            Self::Oracle => "oracle-closure-v1",
+            Self::Oracle => FORMAT_VERSION,
             Self::Sat => ENCODING_VERSION,
         }
     }
@@ -113,7 +114,7 @@ impl ProofOptions {
                 let path = if let Some(root) = &self.proof_dir {
                     bundle.insert(create_bundle(root, name)?)
                 } else {
-                    scratch = TemporaryBundle::new()?;
+                    scratch = Scratch::new(&std::env::temp_dir())?;
                     &scratch.0
                 };
                 let result = prove_min_swaps_sat(graph, depth, &seed, path)?;
@@ -209,30 +210,6 @@ fn create_bundle(root: &Path, name: &str) -> ProofResult<PathBuf> {
     fs::create_dir(&bundle)
         .map_err(|err| format!("Could not create proof bundle {}: {err}", bundle.display()))?;
     Ok(bundle)
-}
-
-struct TemporaryBundle(PathBuf);
-
-impl TemporaryBundle {
-    fn new() -> io::Result<Self> {
-        static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
-        loop {
-            let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-            let path =
-                std::env::temp_dir().join(format!("balls-proof-{}-{id}", std::process::id()));
-            match fs::create_dir(&path) {
-                Ok(()) => return Ok(Self(path)),
-                Err(err) if err.kind() == ErrorKind::AlreadyExists => continue,
-                Err(err) => return Err(err),
-            }
-        }
-    }
-}
-
-impl Drop for TemporaryBundle {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
 }
 
 fn model_text(name: &str, depth: usize, graph: &IRGraph, sources: &[ValueSource]) -> String {
