@@ -78,11 +78,13 @@ fn main() {
 
     let total = Instant::now();
 
-    assert!(
-        args.max_stack_depth <= 1024,
-        "TODO: Invalid max stack depth of {}",
-        args.max_stack_depth
-    );
+    if args.max_stack_depth > 1024 {
+        eprintln!(
+            "Maximum stack depth must be at most 1024 (got {})",
+            args.max_stack_depth
+        );
+        std::process::exit(1);
+    }
 
     let file_path = &args.file_path;
     let src = std::fs::read_to_string(file_path).unwrap();
@@ -122,11 +124,15 @@ fn main() {
                 let (ir_graph, value_sources, assignments) = gen_ir(func, &symbols);
                 let preprocessing_time = start.elapsed().as_secs_f64();
 
-                let (steps, tracker) = if args.dijkstra {
-                    Dijkstra.schedule(&ir_graph, args.max_stack_depth)
+                let schedule = if args.dijkstra {
+                    Dijkstra.try_schedule(&ir_graph, args.max_stack_depth)
                 } else {
-                    Guessooor::new(args.guess).schedule(&ir_graph, args.max_stack_depth)
+                    Guessooor::new(args.guess).try_schedule(&ir_graph, args.max_stack_depth)
                 };
+                let (steps, tracker) = schedule.unwrap_or_else(|err| {
+                    eprintln!("Failed to schedule macro {}: {err}", func.ident);
+                    std::process::exit(1);
+                });
 
                 let output = huff_formatter::format_with_stack_comments(
                     func,

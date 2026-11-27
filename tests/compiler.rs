@@ -157,3 +157,83 @@ fn diff_preserves_operand_order() {
     let plain_sub = symbols_for(&source.replace("diff", "sub")).unwrap();
     assert_eq!(generated, huff_for(&plain_sub, "DELTA"));
 }
+
+fn graph_for(source: &str, name: &str) -> balls::scheduling::ir::IRGraph {
+    let symbols = symbols_for(source).unwrap();
+    gen_ir(function(&symbols, name), &symbols).0
+}
+
+#[test]
+fn schedule_enforces_endpoint_depth() {
+    use balls::scheduling::astar::{AStarScheduler, ScheduleError};
+    use balls::scheduling::schedulers::Dijkstra;
+
+    for source in [
+        "fn MACRO(a, b) -> (a, b) {}",
+        "fn MACRO(a) -> (a, a) {}",
+        "fn MACRO(a, b) -> (a) {}",
+    ] {
+        let graph = graph_for(source, "MACRO");
+        assert_eq!(
+            Dijkstra.try_schedule(&graph, 1).unwrap_err(),
+            ScheduleError::EndpointTooDeep {
+                required: 2,
+                limit: 1,
+            },
+            "{source}"
+        );
+        Dijkstra.try_schedule(&graph, 2).unwrap();
+    }
+    let empty = graph_for("fn MACRO() {}", "MACRO");
+    assert!(Dijkstra.try_schedule(&empty, 0).unwrap().0.is_empty());
+}
+
+#[test]
+fn schedule_skips_unreachable_swap() {
+    use balls::scheduling::{astar::AStarScheduler, schedulers::Guessooor, Step};
+
+    let inputs = (0..18).map(|i| format!("a{i}")).collect::<Vec<_>>();
+    let source = format!(
+        "extern DISCARD() stack(17, 0) fn WIDE({}) {{ DISCARD({}) }}",
+        inputs.join(", "),
+        inputs[..17].join(", ")
+    );
+    let symbols = symbols_for(&source).unwrap();
+    let (graph, sources, _) = gen_ir(function(&symbols, "WIDE"), &symbols);
+    let discard_id = sources
+        .iter()
+        .position(|source| matches!(source, ValueSource::MacroInvoke(name, _) if name == "DISCARD"))
+        .unwrap();
+
+    let (steps, _) = Guessooor::new(0.035).try_schedule(&graph, 1024).unwrap();
+    assert_eq!(steps, [Step::Comp(discard_id, false), Step::Pop]);
+}
+
+#[test]
+fn schedule_reports_unreachable_start() {
+    use balls::scheduling::astar::{AStarScheduler, ScheduleError};
+    use balls::scheduling::schedulers::Dijkstra;
+
+    let mut outputs = (0..18).map(|i| format!("a{i}")).collect::<Vec<_>>();
+    let inputs = outputs.join(", ");
+    outputs.swap(0, 17);
+    let source = format!("fn MACRO({inputs}) -> ({}) {{}}", outputs.join(", "));
+    let graph = graph_for(&source, "MACRO");
+    assert_eq!(
+        Dijkstra.try_schedule(&graph, 1024).unwrap_err(),
+        ScheduleError::NoSchedule { limit: 1024 }
+    );
+}
+
+#[test]
+fn schedule_bounds_intermediate_states() {
+    use balls::scheduling::astar::{AStarScheduler, ScheduleError};
+    use balls::scheduling::schedulers::Dijkstra;
+
+    let graph = graph_for("fn MACRO() -> (out) { out = add(1, 2) }", "MACRO");
+    assert_eq!(
+        Dijkstra.try_schedule(&graph, 1).unwrap_err(),
+        ScheduleError::NoSchedule { limit: 1 }
+    );
+    Dijkstra.try_schedule(&graph, 2).unwrap();
+}

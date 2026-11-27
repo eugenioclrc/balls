@@ -4,6 +4,7 @@ use crate::scheduling::{BackwardsMachine, ScheduleInfo, Step};
 use crate::CommaSeparatable;
 use crate::TimeDelta;
 use std::collections::{BinaryHeap, HashMap};
+use std::fmt;
 use std::hash::{BuildHasherDefault, Hash, Hasher};
 use std::time::Instant;
 
@@ -154,12 +155,55 @@ impl Hasher for NoopHasher {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum ScheduleError {
+    EndpointTooDeep { required: usize, limit: usize },
+    NoSchedule { limit: usize },
+}
+
+impl fmt::Display for ScheduleError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::EndpointTooDeep { required, limit } => {
+                write!(
+                    f,
+                    "macro needs stack depth {required} at its endpoints, with limit {limit}"
+                )
+            }
+            Self::NoSchedule { limit } => {
+                write!(
+                    f,
+                    "no stack schedule found with depth limit {limit} and SWAP1–SWAP16"
+                )
+            }
+        }
+    }
+}
+
+impl std::error::Error for ScheduleError {}
+
 pub trait AStarScheduler: Sized + Sync + Send {
-    fn schedule(
+    fn schedule(self, graph: &IRGraph, max_stack_depth: usize) -> (Vec<Step>, SchedulingTracker) {
+        self.try_schedule(graph, max_stack_depth)
+            .unwrap_or_else(|err| panic!("{err}"))
+    }
+
+    fn try_schedule(
         mut self,
         graph: &IRGraph,
         max_stack_depth: usize,
-    ) -> (Vec<Step>, SchedulingTracker) {
+    ) -> Result<(Vec<Step>, SchedulingTracker), ScheduleError> {
+        let required = graph.input_ids.len().max(graph.output_ids.len());
+        if required > max_stack_depth {
+            return Err(ScheduleError::EndpointTooDeep {
+                required,
+                limit: max_stack_depth,
+            });
+        }
+
+        let no_schedule = || ScheduleError::NoSchedule {
+            limit: max_stack_depth,
+        };
         let mut tracker = SchedulingTracker::default();
 
         let info = ScheduleInfo::from(graph);
@@ -195,7 +239,9 @@ pub trait AStarScheduler: Sized + Sync + Send {
                 }
 
                 let mut final_swaps = vec![];
-                node.state.swap_to_target(info, &mut final_swaps).unwrap();
+                node.state
+                    .swap_to_target(info, &mut final_swaps)
+                    .map_err(|_| no_schedule())?;
                 final_swaps.reverse();
                 all_steps.extend(final_swaps);
 
@@ -208,7 +254,7 @@ pub trait AStarScheduler: Sized + Sync + Send {
                 std::mem::forget(queue);
 
                 tracker.record_end(node.cost, est_capacity, explored_size);
-                return (all_steps, tracker);
+                return Ok((all_steps, tracker));
             }
 
             // 2b. Not at the end so we explore all possible neighbours.
@@ -216,7 +262,7 @@ pub trait AStarScheduler: Sized + Sync + Send {
             queue.extend(get_actions(info, &node.state).filter_map(|action| {
                 let mut new_state = node.state.clone();
                 let mut steps = Vec::with_capacity(30);
-                let at_end = new_state.apply(info, action, &mut steps).unwrap();
+                let at_end = new_state.apply(info, action, &mut steps).ok()?;
                 if new_state.stack.len() > max_stack_depth {
                     return None;
                 }
@@ -249,7 +295,7 @@ pub trait AStarScheduler: Sized + Sync + Send {
             }));
         }
 
-        panic!("TODO: Impossible to schedule within specified bounds (likely stack-too-deep).")
+        Err(no_schedule())
     }
 
     fn estimate_explored_map_size(
