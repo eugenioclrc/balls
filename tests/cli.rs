@@ -128,3 +128,27 @@ fn invalid_format_arguments_report_a_diagnostic() {
     let output = compile_source("fn EMPTY() {}", &["--indent", "4", "--comment", "16"]);
     assert!(output.status.success(), "{output:?}");
 }
+
+#[test]
+fn keyword_prefix_is_part_of_identifier() {
+    let output = compile_source(
+        "fn stack_helper() {}
+         fn KEEP(reads_count) -> (reads_count) {}
+         fn PRIME(reads_count') -> (reads_count') {}",
+        &[],
+    );
+    assert!(output.status.success(), "{output:?}");
+    let huff = String::from_utf8(output.stdout).unwrap();
+    for text in [
+        "#define macro stack_helper",
+        "[reads_count]",
+        "[reads_count']",
+    ] {
+        assert!(huff.contains(text), "{huff}");
+    }
+
+    let reserved = compile_source("fn stack() {}", &[]);
+    assert!(!reserved.status.success(), "{reserved:?}");
+    assert!(reserved.stdout.is_empty(), "{reserved:?}");
+    assert!(String::from_utf8_lossy(&reserved.stderr).contains("Unexpected token"));
+}
