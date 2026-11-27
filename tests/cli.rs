@@ -130,6 +130,24 @@ fn invalid_format_arguments_report_a_diagnostic() {
 }
 
 #[test]
+fn comment_width_overflow_reports_a_diagnostic() {
+    for (indent, comment, maximum) in [("0", "65533", "65532"), ("4", "65536", "65535")] {
+        let output = compile_source(
+            "fn INCREMENT(x) -> (out) { out = add(x, 1) }",
+            &["--indent", indent, "--comment", comment],
+        );
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains(&format!("above maximum ({maximum})")),
+            "{stderr}"
+        );
+        assert!(!stderr.contains("panicked"), "{stderr}");
+    }
+}
+
+#[test]
 fn keyword_prefix_is_part_of_identifier() {
     let output = compile_source(
         "fn stack_helper() {}

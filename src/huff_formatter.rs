@@ -7,19 +7,25 @@ use crate::transformer::ir_gen::ValueSource;
 /// Minimum character width for the comment start such that at least the ending "// returns: [..."
 /// is nicely formatted.
 const MIN_EXTRA_SIZE: usize = 12;
+const COMMENT_PREFIX_LEN: usize = "// ".len();
+const MAX_FORMAT_WIDTH: usize = u16::MAX as usize;
 
 pub fn validate_format_params(comment_start: usize, indent: usize) -> Option<String> {
     let Some(min_comment_start) = indent.checked_add(MIN_EXTRA_SIZE) else {
         return Some(format!("Specified indent ({indent}) is too large"));
     };
     if comment_start < min_comment_start {
-        Some(format!(
+        return Some(format!(
             "Specified comment start ({}) below minimum ({})",
             comment_start, min_comment_start
-        ))
-    } else {
-        None
+        ));
     }
+
+    let max_comment_start =
+        MAX_FORMAT_WIDTH.min(indent.saturating_add(MAX_FORMAT_WIDTH - COMMENT_PREFIX_LEN));
+    (comment_start > max_comment_start).then(|| {
+        format!("Specified comment start ({comment_start}) above maximum ({max_comment_start}) for indent ({indent})")
+    })
 }
 
 // Huff macro arguments can be: opcodes, constants, macro_args
@@ -60,7 +66,7 @@ pub fn format_with_stack_comments(
         "{indent}{:<width$}[{}]",
         "// takes:",
         stack.join(", "),
-        width = main_width + 3
+        width = main_width + COMMENT_PREFIX_LEN
     );
     out.push_str(&line);
     out.push('\n');
@@ -148,7 +154,7 @@ pub fn format_with_stack_comments(
         "{indent}{:<width$}[{}]",
         "// returns:",
         stack.join(", "),
-        width = main_width + 3
+        width = main_width + COMMENT_PREFIX_LEN
     );
     out.push_str(&line);
     out.push('\n');
@@ -165,5 +171,14 @@ mod tests {
     #[test]
     fn validate_format_params_handles_overflow() {
         assert!(validate_format_params(32, usize::MAX).is_some());
+    }
+
+    #[test]
+    fn validate_format_params_checks_comment_width() {
+        assert!(validate_format_params(65532, 0).is_none());
+        assert!(validate_format_params(65535, 3).is_none());
+        assert!(validate_format_params(65533, 0).is_some());
+        assert!(validate_format_params(65536, 4).is_some());
+        assert!(validate_format_params(usize::MAX, 0).is_some());
     }
 }
