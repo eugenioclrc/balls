@@ -148,7 +148,7 @@ pub fn get_standard_opcodes_and_deps() -> (Vec<&'static str>, Vec<Op>) {
         Op::pure("chainid", 0, true),
         Op::new("selfbalance", 0, true, vec!["BALANCES"], vec![]),
         Op::pure("basefee", 0, true),
-        Op::pure("blobhash", 0, true),
+        Op::pure("blobhash", 1, true),
         Op::pure("blobbasefee", 0, true),
         Op::pure("gas", 0, true),
         ////////////////////////////////////////////////////////////////,

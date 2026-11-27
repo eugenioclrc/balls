@@ -144,6 +144,12 @@ fn accepts_supported_macro_arities() {
     ));
 }
 
+#[test]
+fn blobhash_takes_blob_index() {
+    let symbols = symbols_for("fn BLOB(idx) -> (hash) { hash = blobhash(idx) }").unwrap();
+    assert!(huff_for(&symbols, "BLOB").contains("blobhash"));
+}
+
 fn huff_for(symbols: &Symbols, name: &str) -> String {
     use balls::huff_formatter::format_with_stack_comments;
     use balls::scheduling::{astar::AStarScheduler, schedulers::Dijkstra};
