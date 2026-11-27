@@ -157,16 +157,16 @@ fn main() {
             Some(output_path) => {
                 splice_into_huff(&output_path, full_balls).unwrap();
                 if args.verbose {
-                    println!("✅ Successfully inserted result into {}\n", &output_path);
+                    eprintln!("✅ Successfully inserted result into {}\n", &output_path);
                 }
             }
         }
 
         if args.verbose {
-            println!("\nLexing + parsing: {}", parse_lex_time.humanize_seconds());
+            eprintln!("\nLexing + parsing: {}", parse_lex_time.humanize_seconds());
             for (name, tracker, preprocessing_time) in schedule_summaries {
-                println!("{}:", name);
-                println!(
+                eprintln!("{}:", name);
+                eprintln!(
                     "  Macro pre-processing: {}",
                     preprocessing_time.humanize_seconds()
                 );
@@ -174,7 +174,7 @@ fn main() {
             }
         }
 
-        println!(
+        eprintln!(
             "✨ Done '{}' in {}",
             args.file_path,
             total.elapsed().as_secs_f64().humanize_seconds()

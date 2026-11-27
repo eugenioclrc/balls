@@ -27,21 +27,21 @@ impl SchedulingTracker {
 
     pub fn report(&self, indent: usize) {
         let indent = " ".repeat(indent);
-        println!(
+        eprintln!(
             "{}Scheduling: {}",
             indent,
             self.total_time.humanize_seconds()
         );
-        println!(
+        eprintln!(
             "{}explored: {} ({} / s)",
             indent,
             self.total_explored.comma_sep(),
             ((self.total_explored as f64 / self.total_time).round() as usize).comma_sep()
         );
-        println!("{}cost (total SWAPs): {}", indent, self.final_cost);
+        eprintln!("{}cost (total SWAPs): {}", indent, self.final_cost);
         let (capacity_estimate, final_capacity) = self.capacity_estimation;
         if capacity_estimate == 0 {
-            println!(
+            eprintln!(
                 "{}Final explored capacity (estimated 0): {}",
                 indent,
                 final_capacity.comma_sep()
@@ -50,7 +50,7 @@ impl SchedulingTracker {
             let off_factor = capacity_estimate as f64 / final_capacity as f64;
             let (is_pos, fmt_factor) = off_factor.humanize_factor();
             if is_pos {
-                println!(
+                eprintln!(
                     "{}Overestimated explored nodes by: {} (est: {} vs. final: {})",
                     indent,
                     fmt_factor,
@@ -58,7 +58,7 @@ impl SchedulingTracker {
                     final_capacity.comma_sep()
                 );
             } else {
-                println!(
+                eprintln!(
                     "{}Underestimated explored nodes by: {} (est: {} vs. final: {})",
                     indent,
                     fmt_factor,
@@ -67,7 +67,7 @@ impl SchedulingTracker {
                 );
             }
         }
-        println!(
+        eprintln!(
             "{}Overwritten explored: {} ({:.2}%)",
             indent,
             self.total_collisions.comma_sep(),

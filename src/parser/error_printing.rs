@@ -81,7 +81,7 @@ where
 
             report
                 .finish()
-                .print((&file_path, Source::from(&src)))
+                .eprint((&file_path, Source::from(&src)))
                 .expect("failed to print error report");
         });
 
