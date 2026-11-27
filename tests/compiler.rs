@@ -25,6 +25,11 @@ fn internal_call_preserves_memory_order() {
     )
     .unwrap();
 
+    assert!(function(&symbols, "MIDDLE")
+        .reads
+        .iter()
+        .any(|dep| dep.inner == "MEMORY"));
+
     let (graph, sources, _) = gen_ir(function(&symbols, "READ_WORD"), &symbols);
     let mstore_id = sources
         .iter()
@@ -44,7 +49,7 @@ fn internal_effects_merge_annotations_and_externs() {
          extern TOUCH() stack(0, 0) writes(MEMORY)
          extern INSPECT() stack(0, 0) reads(BALANCES)
          fn EFFECTS() reads(MEMORY, EXTRA) { TOUCH() INSPECT() TOUCH() }
-         fn CALLER() { EFFECTS() }",
+         fn CALLER() -> (out) { EFFECTS() out = mload(0) }",
     )
     .unwrap();
 
@@ -72,6 +77,11 @@ fn internal_effects_merge_annotations_and_externs() {
         .position(|source| matches!(source, ValueSource::MacroInvoke(name, _) if name == "EFFECTS"))
         .unwrap();
     assert!(!graph.nodes[effects_id].post.contains(&effects_id));
+    let mload_id = sources
+        .iter()
+        .position(|source| matches!(source, ValueSource::Op(name) if name == "mload"))
+        .unwrap();
+    assert!(graph.nodes[mload_id].post.contains(&effects_id));
 }
 
 #[test]
