@@ -4,6 +4,12 @@ use super::{BackwardsMachine, ScheduleInfo};
 pub struct Dijkstra;
 
 impl AStarScheduler for Dijkstra {
+    /// Inside the last cost layer, expand the states closest to the inputs first. Every cheaper
+    /// layer is still exhausted, so the result stays optimal.
+    fn tie_break(&self, state: &BackwardsMachine) -> u32 {
+        state.total_blocked()
+    }
+
     fn estimate_remaining_cost(
         &self,
         _info: ScheduleInfo,

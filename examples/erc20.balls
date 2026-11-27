@@ -1,0 +1,5 @@
+fn MINT<z0>() -> () {
+    to = calldataload(0x04)
+    to_bal = sload(to)
+    sstore(to, add(to_bal, 0x10))
+}

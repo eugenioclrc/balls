@@ -58,8 +58,7 @@ fn TRANSFER<z0>(error) -> () {
 }
 ```
 
-Compile with `balls ./examples/transfer_ma.balls -d` (`-d` tells BALLS to use the Dijkstra which is
-guaranteed to result in the optimal scheduling given the constraints).
+Compile with `balls ./examples/transfer_ma.balls -d` (`-d` uses the Dijkstra scheduler).
 
 Result:
 
@@ -71,14 +70,14 @@ Result:
     sload                       // [error, from_bal]
     0x24                        // [error, from_bal, 0x24]
     calldataload                // [error, from_bal, amount]
-    dup1                        // [error, from_bal, amount, amount]
-    dup3                        // [error, from_bal, amount, amount, from_bal]
-    sub                         // [error, from_bal, amount, new_from_bal]
-    caller                      // [error, from_bal, amount, new_from_bal, caller()]
-    sstore                      // [error, from_bal, amount]
     0x4                         // [error, from_bal, amount, 0x4]
     calldataload                // [error, from_bal, amount, to]
     dup1                        // [error, from_bal, amount, to, to]
+    dup3                        // [error, from_bal, amount, to, to, amount]
+    dup5                        // [error, from_bal, amount, to, to, amount, from_bal]
+    sub                         // [error, from_bal, amount, to, to, new_from_bal]
+    caller                      // [error, from_bal, amount, to, to, new_from_bal, caller()]
+    sstore                      // [error, from_bal, amount, to, to]
     sload                       // [error, from_bal, amount, to, to_bal]
     dup3                        // [error, from_bal, amount, to, to_bal, amount]
     add                         // [error, from_bal, amount, to, new_to_bal]
@@ -116,11 +115,9 @@ higher values will make the scheduling run faster with worse results.
 
 **Running the Dijkstra Scheduler**
 
-The `--dijkstra` flag will use the Dijstkra scheduler. Performing Dijkstra's algorithm it is
-guaranteed to output the optimal scheduling given the constraints, however this mode can run very
-slowly up to not completing at all on larger examples (such as
-[`examples/permit_ma.balls`](./examples/permit_ma.balls)). Non-termination is especially likely when
-using `--dijkstra` when the search is otherwise unconstrained.
+`--dijkstra` searches the existing backward scheduler's action graph. Its search can be slow on
+larger macros such as [`examples/permit_ma.balls`](./examples/permit_ma.balls). The forward proof
+mode covers all legal stack operations under the selected IR model.
 
 **Constraining the search**
 
@@ -129,8 +126,83 @@ allowed to have at any point. The default value is the EVM's max stack depth of 
 a value may result in a stack-too-deep error. Constraining can allow Dijkstra to terminate in
 reasonable times for larger examples such as `permit_ma.balls`.
 
-Note that if the value is too low the scheduler may output a scheduling but it may not be the most
-optimal possible schedule.
+A lower depth can exclude schedules that are available at a higher depth.
+
+## Proving the minimum number of SWAPs
+
+The proof mode counts `SWAP` instructions emitted by BALLS for each macro. It executes each IR
+computation once, follows the IR's dependency order and permits any legal legacy EVM `SWAP`, `DUP`
+or `POP`. Calls to macros are atomic, using their IR stack effects. The result applies at the stated
+stack depth and covers the emitted macro body before call expansion.
+
+```sh
+balls --prove-swaps --max-stack-depth 5 --proof-dir /tmp/balls-oracle tests/fixtures/min_swaps.balls
+balls --verify-swap-proof /tmp/balls-oracle/EX tests/fixtures/min_swaps.balls
+```
+
+The default proof backend searches states with a 0–1 deque. It reports `optimal` when a replayed
+witness matches a proved lower bound. `unproven` reports the available bounds when the search hits its
+state limit. `infeasible` means the model admits no schedule at the requested depth. The default
+limit is 100,000 distinct states per macro. Set `--proof-max-states` to change it. Pass
+`--proof-seed DIR` to supply candidates at `DIR/MACRO/witness.steps`. Every supplied witness is
+replayed before use.
+
+With `--proof-dir`, each macro gets a fresh subdirectory. The bundle includes the IR binding, the
+witness and, for an optimal oracle result, a closure certificate. Huff goes to stdout and proof
+status to stderr. A search with no witness exits before emitting Huff.
+
+This command reuses the one-swap witnesses above with a zero-state budget. It emits the witnesses
+and reports `unproven` with bounds `0..=1` for each macro.
+
+```sh
+balls --prove-swaps --max-stack-depth 5 --proof-max-states 0 \
+  --proof-seed /tmp/balls-oracle tests/fixtures/min_swaps.balls
+```
+
+### SAT backend
+
+Put `cadical` and `drat-trim` on `PATH`. The optional backend uses the oracle or a supplied witness
+to get an upper bound, then checks whether one fewer swap is possible. It keeps the final DIMACS
+query and DRAT proof for positive certified costs. Zero swaps are certified by replay.
+
+```sh
+balls --prove-swaps --proof-backend sat --max-stack-depth 5 \
+  --proof-seed /tmp/balls-oracle --proof-dir /tmp/balls-sat tests/fixtures/min_swaps.balls
+balls --verify-swap-proof /tmp/balls-sat/EX tests/fixtures/min_swaps.balls
+```
+
+The verifier reconstructs the query from the source and checks the witness and proof. A resource
+limit or tool failure leaves the result `unproven`. The integration suite uses CaDiCaL 2.1.3
+(`f13d74439a5b5c963ac5b02d05ce93a8098018b8`) and drat-trim
+(`2e3b2dc0ecf938addbd779d42877b6ed69d9a985`).
+
+```sh
+cargo test --locked --test exact_sat -- --ignored
+cargo test --locked --test cli huff_neo_executes_min_swap_witnesses -- --ignored
+```
+
+### HuffSwap benchmark
+
+Use a checkout of `eugenioclrc/huffswap-v2-core` at
+`ccdd372d0a1f38a41e01c593255951f10a98660a` and Python 3 on Unix. The oracle run checks
+`_CALC_AMOUNT_IN` at depth 4, then the 74 macros at depth 16. Both runs write per-macro logs,
+witnesses and tab-separated results. Run the oracle first to collect seeds for SAT.
+To include a two-phase scheduler for comparison, set `BALLS_HUFFSWAP_ANYTIME_BIN` to a local
+executable that takes `SOURCE MACRO DEPTH` and prints `witness.steps` text to stdout.
+
+```sh
+export BALLS_HUFFSWAP_DIR=/path/to/huffswap-v2-core
+export BALLS_HUFFSWAP_RESULTS=/tmp/balls-huffswap-proofs
+cargo test --release --locked --test huffswap_exact huffswap_oracle_benchmark -- --ignored --nocapture
+cargo test --release --locked --test huffswap_exact huffswap_sat_benchmark -- --ignored --nocapture
+```
+
+For EVM validation, splice the selected `macro.huff` bodies into a copy of HuffSwap and preserve
+the handwritten regions. Rebuild the combined Huff using HuffSwap's templates. Assemble the pair
+and mocks with `hnc -e paris`, update the embedded pair creation bytecode in the copy, and run
+Foundry against it. Configure the test compiler calls to use `hnc` with the same EVM version.
+The proof verifies the declared IR effects. Test the rebuilt contracts to check that the
+declarations match the called Huff macros.
 
 ## Dependencies
 

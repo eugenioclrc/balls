@@ -97,6 +97,8 @@ pub struct ScheduleNode {
     /// Total cost (including heuristic).
     pub score: u32,
     pub at_end: bool,
+    /// Lower is popped first among nodes with equal score and cost.
+    pub tie_break: u32,
 }
 
 impl Ord for ScheduleNode {
@@ -113,6 +115,7 @@ impl Ord for ScheduleNode {
             // prioritizing solutions that are *closest* to the solution according to the
             // heuristic.
             .then(self.cost.cmp(&other.cost))
+            .then(other.tie_break.cmp(&self.tie_break))
     }
 }
 
@@ -184,6 +187,11 @@ impl fmt::Display for ScheduleError {
 impl std::error::Error for ScheduleError {}
 
 pub trait AStarScheduler: Sized + Sync + Send {
+    /// Orders nodes that tie on score and cost. Must not affect which costs are reachable.
+    fn tie_break(&self, _state: &BackwardsMachine) -> u32 {
+        0
+    }
+
     fn schedule(self, graph: &IRGraph, max_stack_depth: usize) -> (Vec<Step>, SchedulingTracker) {
         self.try_schedule(graph, max_stack_depth)
             .unwrap_or_else(|err| panic!("{err}"))
@@ -225,6 +233,7 @@ pub trait AStarScheduler: Sized + Sync + Send {
             cost: 0,
             score,
             at_end: start.all_done(),
+            tie_break: self.tie_break(&start),
         });
 
         // 1. Pop top of priority queue (node closest to end according to actual cost + estimated
@@ -258,7 +267,7 @@ pub trait AStarScheduler: Sized + Sync + Send {
             //
             queue.extend(get_actions(info, &node.state).filter_map(|action| {
                 let mut new_state = node.state.clone();
-                let mut steps = Vec::with_capacity(30);
+                let mut steps = Vec::new();
                 let at_end = new_state.apply(info, action, &mut steps).ok()?;
                 if new_state.stack.len() > max_stack_depth {
                     return None;
@@ -283,6 +292,7 @@ pub trait AStarScheduler: Sized + Sync + Send {
                     tracker.total_collisions += if out.is_some() { 1 } else { 0 };
                     let score = new_cost + self.estimate_remaining_cost(info, &new_state, new_cost);
                     ScheduleNode {
+                        tie_break: self.tie_break(&new_state),
                         state: new_state,
                         cost: new_cost,
                         score,

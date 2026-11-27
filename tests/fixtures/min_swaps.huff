@@ -1,0 +1,19 @@
+
+#define macro MAIN() = takes(0) returns(0) { stop }
+
+#define test TEST_STORE_THEN_SWAP() = {
+    0x05 0x04 0x03 0x2a 0x00 EX()
+    0x05 eq swap1 0x04 eq and swap1 0x03 eq and
+    0x00 mload 0x2a eq and valid jumpi
+    0x00 0x00 revert
+    valid:
+    stop
+}
+
+#define test TEST_KEEP_MIDDLE() = {
+    0x03 0x02 0x01 KEEP_MIDDLE()
+    0x02 eq valid jumpi
+    0x00 0x00 revert
+    valid:
+    stop
+}

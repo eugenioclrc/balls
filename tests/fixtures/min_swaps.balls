@@ -1,0 +1,5 @@
+fn EX(a, b, c, d, e) -> (e, d, c) {
+    mstore(a, b)
+}
+
+fn KEEP_MIDDLE(a, b, c) -> (b) {}

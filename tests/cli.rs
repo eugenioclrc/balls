@@ -212,3 +212,231 @@ fn huff_neo_executes_generated_code() {
         );
     }
 }
+
+#[test]
+fn prove_swaps_reports_outcome_without_polluting_huff() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/min_swaps.balls");
+    let output = compile(&source, &["--prove-swaps", "--max-stack-depth", "5"]);
+    assert!(output.status.success(), "{output:?}");
+    let huff = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(
+        huff.lines()
+            .filter(|line| line.trim_start().starts_with("swap"))
+            .count(),
+        2
+    );
+    assert!(!huff.contains("optimal"));
+    let log = String::from_utf8(output.stderr).unwrap();
+    for name in ["EX", "KEEP_MIDDLE"] {
+        assert!(
+            log.contains(&format!("{name}: optimal depth=5 swaps=1..=1")),
+            "{log}"
+        );
+    }
+
+    let legacy = compile_source(
+        "fn KEEP_MIDDLE(a, b, c) -> (b) {}",
+        &["--dijkstra", "--max-stack-depth", "3"],
+    );
+    assert!(legacy.status.success(), "{legacy:?}");
+    assert_eq!(
+        String::from_utf8(legacy.stdout)
+            .unwrap()
+            .matches("swap")
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn proof_requires_explicit_depth_and_leaves_output_intact_without_a_witness() {
+    let missing_depth = compile_source("fn EMPTY() {}", &["--prove-swaps"]);
+    assert!(!missing_depth.status.success());
+    assert!(String::from_utf8_lossy(&missing_depth.stderr).contains("--max-stack-depth"));
+
+    let dir = TempDir::new();
+    let target = dir.0.join("target.huff");
+    let previous = "// balls-insert-start\nold\n// balls-insert-end\n";
+    fs::write(&target, previous).unwrap();
+    let output = compile_source(
+        "fn KEEP_MIDDLE(a, b, c) -> (b) {}",
+        &[
+            "--prove-swaps",
+            "--max-stack-depth",
+            "3",
+            "--proof-max-states",
+            "0",
+            "--output-path",
+            target.to_str().unwrap(),
+        ],
+    );
+    assert!(!output.status.success(), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("unproven"));
+    assert_eq!(fs::read_to_string(target).unwrap(), previous);
+}
+
+#[test]
+fn swap_proof_verifies_only_against_its_original_model() {
+    let dir = TempDir::new();
+    let source = dir.0.join("input.balls");
+    let original = "fn EX(a, b, c, d, e) -> (e, d, c) { mstore(a, b) }";
+    fs::write(&source, original).unwrap();
+    let proofs = dir.0.join("proofs");
+    let generated = compile(
+        &source,
+        &[
+            "--prove-swaps",
+            "--max-stack-depth",
+            "5",
+            "--proof-dir",
+            proofs.to_str().unwrap(),
+        ],
+    );
+    assert!(generated.status.success(), "{generated:?}");
+    let proof = proofs.join("EX");
+    let verify = ["--verify-swap-proof", proof.to_str().unwrap()];
+    let result = compile(&source, &verify);
+    assert!(result.status.success(), "{result:?}");
+    assert!(result.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("verified EX"));
+
+    fs::write(&source, original.replace("mstore", "mstore8")).unwrap();
+    assert!(!compile(&source, &verify).status.success());
+    fs::write(&source, original).unwrap();
+    fs::write(proof.join("witness.steps"), "swap 17\n").unwrap();
+    assert!(!compile(&source, &verify).status.success());
+}
+
+#[test]
+fn zero_swap_sat_proof_binds_the_depth() {
+    let dir = TempDir::new();
+    let source = dir.0.join("input.balls");
+    fs::write(&source, "fn PASS_THROUGH(a) -> (a) {}").unwrap();
+    let generated = compile(
+        &source,
+        &[
+            "--prove-swaps",
+            "--proof-backend",
+            "sat",
+            "--max-stack-depth",
+            "1",
+            "--proof-dir",
+            dir.0.to_str().unwrap(),
+        ],
+    );
+    assert!(generated.status.success(), "{generated:?}");
+    let proof = dir.0.join("PASS_THROUGH");
+    let args = ["--verify-swap-proof", proof.to_str().unwrap()];
+    assert!(compile(&source, &args).status.success());
+
+    let path = proof.join("manifest.txt");
+    let manifest = fs::read_to_string(&path).unwrap();
+    fs::write(path, manifest.replace("depth=1", "depth=2")).unwrap();
+    let rejected = compile(&source, &args);
+    assert!(!rejected.status.success(), "{rejected:?}");
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("proof model does not match"));
+}
+
+#[test]
+fn unavailable_sat_solver_preserves_the_oracle_bounds() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/min_swaps.balls");
+    let empty_path = TempDir::new();
+    let result = Command::new(env!("CARGO_BIN_EXE_balls"))
+        .args([
+            "--prove-swaps",
+            "--proof-backend",
+            "sat",
+            "--max-stack-depth",
+            "5",
+        ])
+        .arg(source)
+        .env("PATH", &empty_path.0)
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert!(!result.stdout.is_empty());
+    let log = String::from_utf8(result.stderr).unwrap();
+    for name in ["EX", "KEEP_MIDDLE"] {
+        assert!(
+            log.contains(&format!("{name}: unproven depth=5 swaps=1..=1")),
+            "{log}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires Huff Neo (hnc)"]
+fn huff_neo_executes_min_swap_witnesses() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/min_swaps.balls");
+    let generated = compile(&source, &["--prove-swaps", "--max-stack-depth", "5"]);
+    assert!(generated.status.success(), "{generated:?}");
+    let dir = TempDir::new();
+    let path = dir.0.join("min_swaps.huff");
+    let mut huff = generated.stdout;
+    huff.extend_from_slice(include_bytes!("fixtures/min_swaps.huff"));
+    fs::write(&path, huff).unwrap();
+
+    let tested = Command::new("hnc")
+        .current_dir(&dir.0)
+        .arg(&path)
+        .args(["test", "--no-proxy", "--format", "json"])
+        .output()
+        .expect("failed to run Huff Neo (hnc)");
+    assert!(tested.status.success(), "{tested:?}");
+    let report = String::from_utf8(tested.stdout).unwrap();
+    assert_eq!(report.matches("\"passed\": true").count(), 2, "{report}");
+}
+
+#[test]
+#[ignore = "requires CaDiCaL and drat-trim"]
+fn sat_cli_exports_independently_verifiable_proofs() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/min_swaps.balls");
+    let dir = TempDir::new();
+    let oracle = dir.0.join("oracle");
+    let sat = dir.0.join("sat");
+    let oracle_args = [
+        "--prove-swaps",
+        "--max-stack-depth",
+        "5",
+        "--proof-dir",
+        oracle.to_str().unwrap(),
+    ];
+    let generated = compile(&source, &oracle_args);
+    assert!(generated.status.success(), "{generated:?}");
+
+    let sat_args = [
+        "--prove-swaps",
+        "--proof-backend",
+        "sat",
+        "--max-stack-depth",
+        "5",
+        "--proof-max-states",
+        "0",
+        "--proof-seed",
+        oracle.to_str().unwrap(),
+        "--proof-dir",
+        sat.to_str().unwrap(),
+    ];
+    let generated = compile(&source, &sat_args);
+    assert!(generated.status.success(), "{generated:?}");
+    let log = String::from_utf8(generated.stderr).unwrap();
+    for name in ["EX", "KEEP_MIDDLE"] {
+        assert!(
+            log.contains(&format!("{name}: optimal depth=5 swaps=1..=1")),
+            "{log}"
+        );
+        let path = sat.join(name);
+        assert!(path.join("lower.cnf").is_file());
+        assert!(path.join("lower.drat").is_file());
+        let verified = compile(&source, &["--verify-swap-proof", path.to_str().unwrap()]);
+        assert!(verified.status.success(), "{verified:?}");
+        assert!(verified.stdout.is_empty());
+        fs::write(path.join("lower.drat"), "").unwrap();
+        assert!(
+            !compile(&source, &["--verify-swap-proof", path.to_str().unwrap()])
+                .status
+                .success()
+        );
+    }
+}

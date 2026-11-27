@@ -1,3 +1,5 @@
+mod proof;
+
 use balls::huff_formatter;
 use balls::parser::error_printing::{print_errors, print_lex_errors, print_semantic_errors};
 use balls::parser::types::{resolve_span_span, Span};
@@ -35,8 +37,11 @@ struct Cli {
     #[clap(short, long, default_value_t = 4)]
     indent: usize,
 
-    #[clap(short, long, default_value_t = 1024)]
-    max_stack_depth: usize,
+    #[clap(short, long, help = "Maximum stack depth (default 1024)")]
+    max_stack_depth: Option<usize>,
+
+    #[clap(flatten)]
+    proof: proof::ProofOptions,
 
     #[clap(short, long, help = "The path to which to write the output")]
     output_path: Option<String>,
@@ -80,11 +85,13 @@ fn main() {
 
     let total = Instant::now();
 
-    if args.max_stack_depth > 1024 {
-        eprintln!(
-            "Maximum stack depth must be at most 1024 (got {})",
-            args.max_stack_depth
-        );
+    let max_stack_depth = args.max_stack_depth.unwrap_or(1024);
+    if max_stack_depth > 1024 {
+        eprintln!("Maximum stack depth must be at most 1024 (got {max_stack_depth})");
+        std::process::exit(1);
+    }
+    if let Err(error) = args.proof.validate() {
+        eprintln!("{error}");
         std::process::exit(1);
     }
 
@@ -128,6 +135,14 @@ fn main() {
             std::process::exit(1);
         });
 
+        if let Some(path) = &args.proof.verify_swap_proof {
+            if let Err(error) = proof::verify_bundle(path, &symbols) {
+                eprintln!("Could not verify swap proof: {error}");
+                std::process::exit(1);
+            }
+            return;
+        }
+
         let mut ball_macros: Vec<String> = Vec::new();
 
         let schedule_summaries: Vec<_> = symbols
@@ -141,15 +156,27 @@ fn main() {
                 let (ir_graph, value_sources, assignments) = gen_ir(func, &symbols);
                 let preprocessing_time = start.elapsed().as_secs_f64();
 
-                let schedule = if args.dijkstra {
-                    Dijkstra.try_schedule(&ir_graph, args.max_stack_depth)
+                let (steps, tracker) = if args.proof.prove_swaps {
+                    let steps = args
+                        .proof
+                        .schedule(&func.ident, &ir_graph, &value_sources, max_stack_depth)
+                        .unwrap_or_else(|error| {
+                            eprintln!("Failed to prove swaps for {}: {error}", func.ident);
+                            std::process::exit(1);
+                        });
+                    (steps, None)
                 } else {
-                    Guessooor::new(args.guess).try_schedule(&ir_graph, args.max_stack_depth)
+                    let schedule = if args.dijkstra {
+                        Dijkstra.try_schedule(&ir_graph, max_stack_depth)
+                    } else {
+                        Guessooor::new(args.guess).try_schedule(&ir_graph, max_stack_depth)
+                    };
+                    let (steps, tracker) = schedule.unwrap_or_else(|err| {
+                        eprintln!("Failed to schedule macro {}: {err}", func.ident);
+                        std::process::exit(1);
+                    });
+                    (steps, Some(tracker))
                 };
-                let (steps, tracker) = schedule.unwrap_or_else(|err| {
-                    eprintln!("Failed to schedule macro {}: {err}", func.ident);
-                    std::process::exit(1);
-                });
 
                 let output = huff_formatter::format_with_stack_comments(
                     func,
@@ -187,7 +214,9 @@ fn main() {
                     "  Macro pre-processing: {}",
                     preprocessing_time.humanize_seconds()
                 );
-                tracker.report(2);
+                if let Some(tracker) = tracker {
+                    tracker.report(2);
+                }
             }
         }
 

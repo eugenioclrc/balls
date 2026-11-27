@@ -247,3 +247,16 @@ fn schedule_bounds_intermediate_states() {
     );
     Dijkstra.try_schedule(&graph, 2).unwrap();
 }
+
+#[test]
+fn dijkstra_finds_minimum_swaps_for_permit() {
+    use balls::scheduling::{astar::AStarScheduler, schedulers::Dijkstra, Step};
+
+    let graph = graph_for(include_str!("../examples/permit_ma.balls"), "PERMIT");
+    let (steps, _) = Dijkstra.schedule(&graph, 10);
+    let swaps = steps
+        .iter()
+        .filter(|step| matches!(step, Step::Swap(_)))
+        .count();
+    assert_eq!(swaps, 2);
+}
