@@ -1,0 +1,21 @@
+#define macro MAIN() = takes(0) returns(0) {
+    stop
+}
+
+#define test TEST_READ_WORD() = takes(0) returns(0) {
+    READ_WORD()
+    0x2b eq match_read_word jumpi
+    0x00 0x00 revert
+
+    match_read_word:
+    stop
+}
+
+#define test TEST_DELTA() = takes(0) returns(0) {
+    0x0b 0x03 DELTA()
+    0x08 eq match_delta jumpi
+    0x00 0x00 revert
+
+    match_delta:
+    stop
+}

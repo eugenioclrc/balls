@@ -1,0 +1,16 @@
+fn READ_WORD() -> (out) {
+    mstore(0x00, 0x2a)
+    out = MIDDLE()
+}
+
+fn MIDDLE() -> (out) {
+    out = INNER()
+}
+
+fn INNER() -> (out) {
+    out = add(mload(0x00), 0x01)
+}
+
+fn DELTA(a, b) -> (out) {
+    out = diff(b, a)
+}

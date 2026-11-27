@@ -152,3 +152,45 @@ fn keyword_prefix_is_part_of_identifier() {
     assert!(reserved.stdout.is_empty(), "{reserved:?}");
     assert!(String::from_utf8_lossy(&reserved.stderr).contains("Unexpected token"));
 }
+
+#[test]
+#[ignore = "requires Huff Neo (hnc)"]
+fn huff_neo_executes_generated_code() {
+    let source =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/compiler_semantics.balls");
+    let assertions = include_bytes!("fixtures/compiler_semantics.huff");
+
+    for (scheduler, args) in [("default", &[][..]), ("Dijkstra", &["--dijkstra"][..])] {
+        let compiled = compile(&source, args);
+        assert!(compiled.status.success(), "{scheduler}: {compiled:?}");
+
+        let dir = TempDir::new();
+        let path = dir.0.join("compiler_semantics.huff");
+        let mut huff = compiled.stdout;
+        huff.extend_from_slice(assertions);
+        fs::write(&path, huff).unwrap();
+
+        let tested = Command::new("hnc")
+            .current_dir(&dir.0)
+            .arg(&path)
+            .args(["test", "--no-proxy", "--format", "json"])
+            .output()
+            .expect("failed to run Huff Neo (hnc)");
+        let report = String::from_utf8_lossy(&tested.stdout);
+        let stderr = String::from_utf8_lossy(&tested.stderr);
+        assert!(tested.status.success(), "{scheduler}: {report}\n{stderr}");
+        assert!(
+            report.contains("\"name\": \"TEST_READ_WORD\""),
+            "{scheduler}: {report}"
+        );
+        assert!(
+            report.contains("\"name\": \"TEST_DELTA\""),
+            "{scheduler}: {report}"
+        );
+        assert_eq!(
+            report.matches("\"passed\": true").count(),
+            2,
+            "{scheduler}: {report}"
+        );
+    }
+}
