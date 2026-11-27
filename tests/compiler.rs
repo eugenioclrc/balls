@@ -143,3 +143,17 @@ fn huff_for(symbols: &Symbols, name: &str) -> String {
     let (steps, _) = Dijkstra.schedule(&graph, 1024);
     format_with_stack_comments(func, symbols, &graph, &sources, &assignments, steps, 32, 4)
 }
+
+#[test]
+fn diff_preserves_operand_order() {
+    let source = "fn DELTA(a, b) -> (out) { out = diff(b, a) }";
+    let generated = huff_for(&symbols_for(source).unwrap(), "DELTA");
+    let swap = generated
+        .find("swap1")
+        .expect("diff must swap its operands");
+    let sub = generated.find("sub").unwrap();
+    assert!(swap < sub);
+
+    let plain_sub = symbols_for(&source.replace("diff", "sub")).unwrap();
+    assert_eq!(generated, huff_for(&plain_sub, "DELTA"));
+}

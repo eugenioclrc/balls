@@ -109,7 +109,7 @@ pub fn get_standard_opcodes_and_deps() -> (Vec<&'static str>, Vec<Op>) {
         Op::two_comm("xor"),
         // Aliased into sub in the huff formatter,
         // TODO: Generalize
-        Op::two_comm("diff"),
+        Op::pure("diff", 2, true),
         Op::pure("not", 1, true),
         Op::pure("byte", 2, true),
         Op::pure("shl", 2, true),
