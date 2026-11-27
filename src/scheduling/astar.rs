@@ -14,6 +14,7 @@ pub struct SchedulingTracker {
     total_time: f64,
     final_cost: u32,
     total_explored: usize,
+    total_expanded: usize,
     total_collisions: usize,
     capacity_estimation: (usize, usize),
 }
@@ -38,6 +39,7 @@ impl SchedulingTracker {
             self.total_explored.comma_sep(),
             ((self.total_explored as f64 / self.total_time).round() as usize).comma_sep()
         );
+        eprintln!("{}expanded: {}", indent, self.total_expanded.comma_sep());
         eprintln!("{}cost (total SWAPs): {}", indent, self.final_cost);
         let (capacity_estimate, final_capacity) = self.capacity_estimation;
         if capacity_estimate == 0 {
@@ -83,6 +85,7 @@ impl Default for SchedulingTracker {
             total_time: 0.0,
             final_cost: 0,
             total_explored: 0,
+            total_expanded: 0,
             total_collisions: 0,
             capacity_estimation: (0, 0),
         }
@@ -97,8 +100,6 @@ pub struct ScheduleNode {
     /// Total cost (including heuristic).
     pub score: u32,
     pub at_end: bool,
-    /// Lower is popped first among nodes with equal score and cost.
-    pub tie_break: u32,
 }
 
 impl Ord for ScheduleNode {
@@ -115,7 +116,6 @@ impl Ord for ScheduleNode {
             // prioritizing solutions that are *closest* to the solution according to the
             // heuristic.
             .then(self.cost.cmp(&other.cost))
-            .then(other.tie_break.cmp(&self.tie_break))
     }
 }
 
@@ -187,11 +187,6 @@ impl fmt::Display for ScheduleError {
 impl std::error::Error for ScheduleError {}
 
 pub trait AStarScheduler: Sized + Sync + Send {
-    /// Orders nodes that tie on score and cost. Must not affect which costs are reachable.
-    fn tie_break(&self, _state: &BackwardsMachine) -> u32 {
-        0
-    }
-
     fn schedule(self, graph: &IRGraph, max_stack_depth: usize) -> (Vec<Step>, SchedulingTracker) {
         self.try_schedule(graph, max_stack_depth)
             .unwrap_or_else(|err| panic!("{err}"))
@@ -233,7 +228,6 @@ pub trait AStarScheduler: Sized + Sync + Send {
             cost: 0,
             score,
             at_end: start.all_done(),
-            tie_break: self.tie_break(&start),
         });
 
         // 1. Pop top of priority queue (node closest to end according to actual cost + estimated
@@ -263,6 +257,7 @@ pub trait AStarScheduler: Sized + Sync + Send {
                 return Ok((all_steps, tracker));
             }
 
+            tracker.total_expanded += 1;
             // 2b. Not at the end so we explore all possible neighbours.
             //
             queue.extend(get_actions(info, &node.state).filter_map(|action| {
@@ -292,7 +287,6 @@ pub trait AStarScheduler: Sized + Sync + Send {
                     tracker.total_collisions += if out.is_some() { 1 } else { 0 };
                     let score = new_cost + self.estimate_remaining_cost(info, &new_state, new_cost);
                     ScheduleNode {
-                        tie_break: self.tie_break(&new_state),
                         state: new_state,
                         cost: new_cost,
                         score,
@@ -325,6 +319,139 @@ pub trait AStarScheduler: Sized + Sync + Send {
         _state: &BackwardsMachine,
         _cost: u32,
     ) -> u32;
+}
+
+/// A state queued by [`schedule_dijkstra`], popped by lowest cost and then by most progress.
+struct Pending {
+    cost: u32,
+    blocked: u32,
+    state: BackwardsMachine,
+}
+
+impl Ord for Pending {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        (other.cost, other.blocked).cmp(&(self.cost, self.blocked))
+    }
+}
+
+impl PartialOrd for Pending {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl PartialEq for Pending {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+
+impl Eq for Pending {}
+
+/// Dijkstra over the SWAP cost. Each generated end updates the best complete schedule, including the
+/// final stack adjustment, which can cost several SWAPs. Candidates that cannot beat it are dropped.
+pub(crate) fn schedule_dijkstra(
+    graph: &IRGraph,
+    max_stack_depth: usize,
+) -> Result<(Vec<Step>, SchedulingTracker), ScheduleError> {
+    let required = graph.input_ids.len().max(graph.output_ids.len());
+    if required > max_stack_depth {
+        return Err(ScheduleError::EndpointTooDeep {
+            required,
+            limit: max_stack_depth,
+        });
+    }
+    let no_schedule = || ScheduleError::NoSchedule {
+        limit: max_stack_depth,
+    };
+    let mut tracker = SchedulingTracker::default();
+    let info = ScheduleInfo::from(graph);
+    let mut start = BackwardsMachine::new(
+        graph.output_ids.iter().rev().cloned().collect(),
+        graph.nodes.iter().map(|node| node.blocked_by).collect(),
+    );
+    if start.all_done() {
+        let mut steps = vec![];
+        start
+            .swap_to_target(info, &mut steps)
+            .map_err(|_| no_schedule())?;
+        steps.reverse();
+        tracker.record_end(steps.iter().map(Step::cost).sum(), 0, 0);
+        return Ok((steps, tracker));
+    }
+
+    let mut explored = ExploredMap::default();
+    let mut frontier = BinaryHeap::from([Pending {
+        cost: 0,
+        blocked: start.total_blocked(),
+        state: start,
+    }]);
+    let mut best: Option<(u32, u64)> = None;
+    // Reused for every candidate; stored copies are allocated only when the cost improves.
+    let mut child = BackwardsMachine::new(vec![], vec![]);
+    let mut steps = Vec::new();
+    'search: while let Some(Pending { cost, state, .. }) = frontier.pop() {
+        // Every pending state costs at least `cost`, so none can beat the best end.
+        if best.is_some_and(|(best_cost, _)| cost >= best_cost) {
+            break;
+        }
+        let came_from = hash_one_off(&state);
+        if explored.get(&came_from).is_some_and(|e| e.cost < cost) {
+            continue;
+        }
+        tracker.total_expanded += 1;
+        for action in get_actions(info, &state) {
+            child.stack.clone_from(&state.stack);
+            child.blocked_by.clone_from(&state.blocked_by);
+            steps.clear();
+            let Ok(at_end) = child.apply(info, action, &mut steps) else {
+                continue;
+            };
+            if child.stack.len() > max_stack_depth {
+                continue;
+            }
+            let child_cost = cost + steps.iter().map(Step::cost).sum::<u32>();
+            tracker.total_explored += 1;
+            if best.is_some_and(|(best_cost, _)| child_cost >= best_cost) {
+                continue;
+            }
+            let key = hash_one_off(&child);
+            if explored.get(&key).is_some_and(|e| child_cost >= e.cost) {
+                continue;
+            }
+            let out = explored.insert(
+                key,
+                Explored {
+                    came_from,
+                    cost: child_cost,
+                    steps: steps.clone(),
+                },
+            );
+            tracker.total_collisions += usize::from(out.is_some());
+            if at_end {
+                best = Some((child_cost, key));
+                if child_cost == cost {
+                    break 'search;
+                }
+            } else {
+                frontier.push(Pending {
+                    cost: child_cost,
+                    blocked: child.total_blocked(),
+                    state: child.clone(),
+                });
+            }
+        }
+    }
+
+    let (cost, mut key) = best.ok_or_else(no_schedule)?;
+    let explored_size = explored.len();
+    let mut steps = vec![];
+    while let Some(e) = explored.remove(&key) {
+        steps.extend(e.steps.into_iter().rev());
+        key = e.came_from;
+    }
+    tracker.record_end(cost, 0, explored_size);
+    Ok((steps, tracker))
 }
 
 #[cfg(test)]

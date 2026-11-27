@@ -1,13 +1,17 @@
-use super::astar::AStarScheduler;
+use super::astar::{schedule_dijkstra, AStarScheduler, ScheduleError, SchedulingTracker};
+use super::ir::IRGraph;
+use super::Step;
 use super::{BackwardsMachine, ScheduleInfo};
 
 pub struct Dijkstra;
 
 impl AStarScheduler for Dijkstra {
-    /// Inside the last cost layer, expand the states closest to the inputs first. Every cheaper
-    /// layer is still exhausted, so the result stays optimal.
-    fn tie_break(&self, state: &BackwardsMachine) -> u32 {
-        state.total_blocked()
+    fn try_schedule(
+        self,
+        graph: &IRGraph,
+        max_stack_depth: usize,
+    ) -> Result<(Vec<Step>, SchedulingTracker), ScheduleError> {
+        schedule_dijkstra(graph, max_stack_depth)
     }
 
     fn estimate_remaining_cost(
