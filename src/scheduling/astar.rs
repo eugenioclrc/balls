@@ -322,10 +322,28 @@ pub trait AStarScheduler: Sized + Sync + Send {
 }
 
 /// A state queued by [`schedule_dijkstra`], popped by lowest cost and then by most progress.
+/// `cost` starts at the state's own cost `g` and rises to the cost of its next pricier children.
 struct Pending {
     cost: u32,
     blocked: u32,
-    state: BackwardsMachine,
+    g: u32,
+    state: Box<[u32]>,
+}
+
+/// Packs the stack and `blocked_by` into one allocation, with `u32::MAX` for a done node.
+fn pack(m: &BackwardsMachine) -> Box<[u32]> {
+    let ids = m.stack.iter().map(|&id| id as u32);
+    ids.chain(m.blocked_by.iter().map(|b| b.unwrap_or(u32::MAX)))
+        .collect()
+}
+
+fn unpack(packed: &[u32], m: &mut BackwardsMachine) {
+    let (stack, blocked_by) = packed.split_at(packed.len() - m.blocked_by.len());
+    m.stack.clear();
+    m.stack.extend(stack.iter().map(|&id| id as usize));
+    m.blocked_by.clear();
+    m.blocked_by
+        .extend(blocked_by.iter().map(|&b| (b != u32::MAX).then_some(b)));
 }
 
 impl Ord for Pending {
@@ -350,6 +368,8 @@ impl Eq for Pending {}
 
 /// Dijkstra over the SWAP cost. Each generated end updates the best complete schedule, including the
 /// final stack adjustment, which can cost several SWAPs. Candidates that cannot beat it are dropped.
+/// Expansion is partial: a state only stores children of the cost it is popped at and is requeued
+/// for its pricier ones, so most children in the optimal layer are never created.
 pub(crate) fn schedule_dijkstra(
     graph: &IRGraph,
     max_stack_depth: usize,
@@ -384,22 +404,32 @@ pub(crate) fn schedule_dijkstra(
     let mut frontier = BinaryHeap::from([Pending {
         cost: 0,
         blocked: start.total_blocked(),
-        state: start,
+        g: 0,
+        state: pack(&start),
     }]);
+    let mut state = start;
     let mut best: Option<(u32, u64)> = None;
     // Reused for every candidate; stored copies are allocated only when the cost improves.
     let mut child = BackwardsMachine::new(vec![], vec![]);
     let mut steps = Vec::new();
-    'search: while let Some(Pending { cost, state, .. }) = frontier.pop() {
+    'search: while let Some(Pending {
+        cost,
+        blocked,
+        g,
+        state: packed,
+    }) = frontier.pop()
+    {
+        unpack(&packed, &mut state);
         // Every pending state costs at least `cost`, so none can beat the best end.
         if best.is_some_and(|(best_cost, _)| cost >= best_cost) {
             break;
         }
         let came_from = hash_one_off(&state);
-        if explored.get(&came_from).is_some_and(|e| e.cost < cost) {
+        if explored.get(&came_from).is_some_and(|e| e.cost < g) {
             continue;
         }
         tracker.total_expanded += 1;
+        let mut next = None;
         for action in get_actions(info, &state) {
             child.stack.clone_from(&state.stack);
             child.blocked_by.clone_from(&state.blocked_by);
@@ -410,7 +440,14 @@ pub(crate) fn schedule_dijkstra(
             if child.stack.len() > max_stack_depth {
                 continue;
             }
-            let child_cost = cost + steps.iter().map(Step::cost).sum::<u32>();
+            let child_cost = g + steps.iter().map(Step::cost).sum::<u32>();
+            // Cheaper children were handled when this state was popped at their cost.
+            if child_cost != cost {
+                if child_cost > cost {
+                    next = Some(next.map_or(child_cost, |n: u32| n.min(child_cost)));
+                }
+                continue;
+            }
             tracker.total_explored += 1;
             if best.is_some_and(|(best_cost, _)| child_cost >= best_cost) {
                 continue;
@@ -437,9 +474,18 @@ pub(crate) fn schedule_dijkstra(
                 frontier.push(Pending {
                     cost: child_cost,
                     blocked: child.total_blocked(),
-                    state: child.clone(),
+                    g: child_cost,
+                    state: pack(&child),
                 });
             }
+        }
+        if let Some(next) = next {
+            frontier.push(Pending {
+                cost: next,
+                blocked,
+                g,
+                state: packed,
+            });
         }
     }
 
