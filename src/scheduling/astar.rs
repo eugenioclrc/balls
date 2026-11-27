@@ -131,6 +131,7 @@ pub struct Explored {
 
 type ExploredMap = HashMap<u64, Explored, BuildHasherDefault<NoopHasher>>;
 type ScheduleQueue = BinaryHeap<ScheduleNode>;
+const MAX_INITIAL_CAPACITY: usize = 4096;
 
 fn hash_one_off<T: Hash>(value: &T) -> u64 {
     let mut hashooor = ahash::AHasher::default();
@@ -211,7 +212,9 @@ pub trait AStarScheduler: Sized + Sync + Send {
             graph.output_ids.iter().rev().cloned().collect(),
             graph.nodes.iter().map(|node| node.blocked_by).collect(),
         );
-        let est_capacity = self.estimate_explored_map_size(info, &start, max_stack_depth);
+        let est_capacity = self
+            .estimate_explored_map_size(info, &start, max_stack_depth)
+            .min(MAX_INITIAL_CAPACITY);
         let mut queue: ScheduleQueue = BinaryHeap::with_capacity(est_capacity);
         let mut explored: ExploredMap =
             HashMap::with_capacity_and_hasher(est_capacity, Default::default());
@@ -246,12 +249,6 @@ pub trait AStarScheduler: Sized + Sync + Send {
                 all_steps.extend(final_swaps);
 
                 let explored_size = explored.len();
-
-                // TODO: Use arena allocator to be able to more efficiently drop the allocations.
-                // Degen: Purposefully leak the data structures as it takes *a lot* of time to
-                // properly drop and clear.
-                std::mem::forget(explored);
-                std::mem::forget(queue);
 
                 tracker.record_end(node.cost, est_capacity, explored_size);
                 return Ok((all_steps, tracker));
@@ -305,7 +302,11 @@ pub trait AStarScheduler: Sized + Sync + Send {
         max_stack_depth: usize,
     ) -> usize {
         let blocks = start_state.total_blocked() as usize;
-        blocks.pow(2) * max_stack_depth * 3
+        blocks
+            .saturating_mul(blocks)
+            .saturating_mul(max_stack_depth)
+            .saturating_mul(3)
+            .min(MAX_INITIAL_CAPACITY)
     }
 
     fn estimate_remaining_cost(
@@ -314,4 +315,24 @@ pub trait AStarScheduler: Sized + Sync + Send {
         _state: &BackwardsMachine,
         _cost: u32,
     ) -> u32;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scheduling::schedulers::Dijkstra;
+
+    #[test]
+    fn scheduler_reservation_is_bounded() {
+        let start = BackwardsMachine::new(vec![], vec![Some(1); 34]);
+        let info = ScheduleInfo {
+            nodes: &[],
+            target_input_stack: &[],
+            variants: &[],
+        };
+        for depth in [1024, usize::MAX] {
+            let estimate = Dijkstra.estimate_explored_map_size(info, &start, depth);
+            assert!(estimate <= 4096, "estimated {estimate} entries");
+        }
+    }
 }
