@@ -90,3 +90,56 @@ fn internal_effects_converge_for_cycles() {
         );
     }
 }
+
+#[test]
+fn rejects_calls_with_multiple_outputs() {
+    for call in ["PAIR(1, 2)", "out = PAIR(1, 2)"] {
+        let source = format!("fn PAIR(a, b) -> (a, b) {{}} fn CALLER() {{ {call} }}");
+        let errors = symbols_for(&source).unwrap_err();
+        let [SemanticError::UnsupportedCallOutputCount {
+            ident,
+            count: 2,
+            span,
+        }] = errors.as_slice()
+        else {
+            panic!("unexpected errors for {call}: {errors:?}");
+        };
+        assert_eq!(ident, "PAIR");
+        let tokens = lex(&source).unwrap();
+        let first = tokens[span.start].span.start;
+        let end = tokens[span.end - 1].span.end;
+        assert_eq!(&source[first..end], "PAIR(1, 2)");
+    }
+}
+
+#[test]
+fn accepts_supported_macro_arities() {
+    let symbols = symbols_for(
+        "fn PAIR(a, b) -> (a, b) {}
+         fn TOUCH() { mstore(0, 1) }
+         fn READ_WORD() -> (out) { out = mload(0) }
+         fn CALLER() -> (out) { TOUCH() out = READ_WORD() }",
+    )
+    .unwrap();
+
+    assert!(huff_for(&symbols, "PAIR").contains("returns(2)"));
+    let caller = huff_for(&symbols, "CALLER");
+    assert!(caller.contains("TOUCH()"));
+    assert!(caller.contains("READ_WORD()"));
+
+    let errors = symbols_for("fn TOUCH() {} fn CALLER() { out = TOUCH() }").unwrap_err();
+    assert!(matches!(
+        errors.as_slice(),
+        [SemanticError::NoOutputFromCall(_, name, _)] if name == "TOUCH"
+    ));
+}
+
+fn huff_for(symbols: &Symbols, name: &str) -> String {
+    use balls::huff_formatter::format_with_stack_comments;
+    use balls::scheduling::{astar::AStarScheduler, schedulers::Dijkstra};
+
+    let func = function(symbols, name);
+    let (graph, sources, assignments) = gen_ir(func, symbols);
+    let (steps, _) = Dijkstra.schedule(&graph, 1024);
+    format_with_stack_comments(func, symbols, &graph, &sources, &assignments, steps, 32, 4)
+}

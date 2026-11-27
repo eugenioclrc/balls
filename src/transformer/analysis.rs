@@ -21,6 +21,11 @@ pub enum SemanticError {
     CallArgumentMismatch(usize, usize, String, String, Span),
     /// (callable type, callable identifier, call span)
     NoOutputFromCall(String, String, Span),
+    UnsupportedCallOutputCount {
+        ident: String,
+        count: usize,
+        span: Span,
+    },
     ReadAndWrite(Spanned<String>, Spanned<String>),
 }
 
@@ -209,7 +214,13 @@ fn validate_expression(
                                 expr.span.clone(),
                             ))
                         }
-                        if expecting_output && outputs.len() != 1 {
+                        if outputs.len() > 1 {
+                            errors.push(SemanticError::UnsupportedCallOutputCount {
+                                ident: ident.clone(),
+                                count: outputs.len(),
+                                span: expr.span.clone(),
+                            });
+                        } else if expecting_output && outputs.is_empty() {
                             errors.push(SemanticError::NoOutputFromCall(
                                 "function".into(),
                                 ident.clone(),
