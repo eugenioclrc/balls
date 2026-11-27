@@ -362,6 +362,121 @@ fn validate_func(symbols: &Symbols, func: &Function) -> Vec<SemanticError> {
     errors
 }
 
+#[derive(Clone)]
+struct Effects {
+    reads: BTreeMap<String, Span>,
+    writes: BTreeMap<String, Span>,
+}
+
+impl Effects {
+    fn from_annotations(reads: &[Spanned<String>], writes: &[Spanned<String>]) -> Self {
+        let collect = |deps: &[Spanned<String>]| {
+            deps.iter()
+                .map(|dep| (dep.inner.clone(), dep.span.clone()))
+                .collect()
+        };
+        Self {
+            reads: collect(reads),
+            writes: collect(writes),
+        }
+    }
+
+    fn merge(&mut self, other: &Self) -> bool {
+        let before = self.reads.len() + self.writes.len();
+        for (name, span) in &other.reads {
+            self.reads
+                .entry(name.clone())
+                .or_insert_with(|| span.clone());
+        }
+        for (name, span) in &other.writes {
+            self.writes
+                .entry(name.clone())
+                .or_insert_with(|| span.clone());
+        }
+        self.reads.len() + self.writes.len() > before
+    }
+}
+
+fn collect_calls<'a>(expr: &'a Expr, calls: &mut Vec<&'a Spanned<String>>) {
+    if let Expr::Call {
+        ident, stack_args, ..
+    } = expr
+    {
+        calls.push(ident);
+        for arg in stack_args.inner.iter() {
+            collect_calls(&arg.inner, calls);
+        }
+    }
+}
+
+fn infer_internal_effects(symbols: &mut Symbols) {
+    let mut summaries = BTreeMap::new();
+    let mut internal_calls = Vec::new();
+    for (name, symbol) in symbols.iter() {
+        let Symbol::Function(func) = &symbol.inner else {
+            continue;
+        };
+        let mut effects = Effects::from_annotations(&func.reads, &func.writes);
+        let mut calls = Vec::new();
+        for statement in &func.body {
+            collect_calls(&statement.expr.inner, &mut calls);
+        }
+        for call in calls {
+            match &symbols[&call.inner].inner {
+                Symbol::Function(_) => internal_calls.push((name.clone(), call.inner.clone())),
+                Symbol::HuffMacro(mac) => {
+                    effects.merge(&Effects::from_annotations(&mac.reads, &mac.writes));
+                }
+                Symbol::Op(op) => {
+                    for dep in &op.reads {
+                        effects
+                            .reads
+                            .entry(dep.clone())
+                            .or_insert_with(|| call.span.clone());
+                    }
+                    for dep in &op.writes {
+                        effects
+                            .writes
+                            .entry(dep.clone())
+                            .or_insert_with(|| call.span.clone());
+                    }
+                }
+                _ => unreachable!("validated call must have a callable symbol"),
+            }
+        }
+        summaries.insert(name.clone(), effects);
+    }
+
+    loop {
+        let mut changed = false;
+        let mut next = summaries.clone();
+        for (caller, callee) in &internal_calls {
+            changed |= next.get_mut(caller).unwrap().merge(&summaries[callee]);
+        }
+        if !changed {
+            break;
+        }
+        summaries = next;
+    }
+
+    for (name, effects) in summaries {
+        let Symbol::Function(func) = &mut symbols.get_mut(&name).unwrap().inner else {
+            unreachable!("effect summaries are only stored for functions");
+        };
+        func.reads = effects
+            .reads
+            .into_iter()
+            .filter(|(name, _)| !effects.writes.contains_key(name))
+            .map(|(name, span)| Spanned::new(name, span))
+            .collect();
+        func.writes = effects
+            .writes
+            .into_iter()
+            .map(|(name, span)| Spanned::new(name, span))
+            .collect();
+    }
+}
+
 pub fn validate_and_get_symbols(nodes: Vec<Spanned<Ast>>) -> Result<Symbols, Vec<SemanticError>> {
     let mut symbols = Symbols::new();
 
@@ -437,6 +552,7 @@ pub fn validate_and_get_symbols(nodes: Vec<Spanned<Ast>>) -> Result<Symbols, Vec
     }));
 
     if errors.is_empty() {
+        infer_internal_effects(&mut symbols);
         Ok(symbols)
     } else {
         Err(errors)
