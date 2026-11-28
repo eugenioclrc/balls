@@ -18,7 +18,7 @@ const DEFAULT_COMMENT_START: usize = 32;
 #[derive(Parser)]
 #[clap(
     author = "philogy",
-    version = "0.0.1",
+    version,
     about = "BALLS is a light-weight DSL aimed at giving experts full control over their bytecode while providing some zero-cost abstractions like variable assignments."
 )]
 struct Cli {

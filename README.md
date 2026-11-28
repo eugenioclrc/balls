@@ -7,10 +7,42 @@ Stack scheduling is the process of turning a sequence of variable assignments in
 manipulating instructions. Unlike traditional, register-based ISAs, the EVMs stack based nature
 doesn't map very well to assignments.
 
+## Benchmark against Philogy's BALLS
+
+On `permit_ma` at stack depth 10, version 0.0.2 cut Dijkstra's compile time by 75% and peak
+memory by 90% compared with Philogy's 0.0.1. Both compilers emitted two `SWAP` instructions.
+[Upstream revision 65b4c04](https://github.com/Philogy/balls/commit/65b4c04637dc532f18073234443e8beba1e20e3f).
+
+This fork packs queued Dijkstra states, preserves memory dependencies across internal calls and
+supports Huff Neo's `__ERROR` as a stack value. Its `--prove-swaps` mode can certify the minimum
+`SWAP` count for a macro's intermediate representation at the chosen stack depth.
+
+| Example (depth) | Scheduler | Philogy (ms) | Fork (ms) | Speedup | Peak RSS (MiB) | SWAPs |
+|---|---|---:|---:|---:|---:|---:|
+| merkle (1024) | Guessooor | 5.9 | 4.3 | 1.39× | 17.1 → 4.0 | 3 → 3 |
+| merkle (1024) | Dijkstra | 5.7 | 4.3 | 1.32× | 19.4 → 3.6 | 3 → 3 |
+| transfer_ma (1024) | Guessooor | 5.4 | 4.2 | 1.29× | 18.4 → 4.1 | 1 → 1 |
+| transfer_ma (1024) | Dijkstra | 8.5 | 3.9 | 2.16× | 55.4 → 3.5 | 1 → 1 |
+| permit_ma (10) | Guessooor | 9.9 | 6.8 | 1.47× | 30.7 → 6.6 | 3 → 3 |
+| permit_ma (10) | Dijkstra | 263.0 | 65.5 | 4.02× | 342.3 → 34.6 | 2 → 2 |
+
+Both binaries compiled the same upstream examples on an Apple M4 Pro with macOS 27.2.1 and
+rustc 1.99.1. CLI wall time (including startup) and peak resident memory are medians of 10 runs
+after one warm-up per binary, alternating which ran first. Guessooor used its default factor of
+0.035. Arrows show Philogy → fork. `SWAP` counts cover the emitted Huff before macro expansion.
+
+To reproduce, run the benchmark from a full clone with Python 3.9+ on macOS or Linux. It builds
+both binaries with `cargo build --release --locked`.
+
+```sh
+python3 scripts/benchmark.py
+```
+
 ## Guide
 
 **Installation**
-1. Clone repo (`git clone https://github.com/Philogy/balls.git`)
+
+1. Clone repo (`git clone https://github.com/eugenioclrc/balls.git`)
 2. `cd balls`
 3. `cargo install --path .`
 
@@ -107,7 +139,7 @@ What this code does on a high-level:
 
 **Default**
 
-By default BALLS will run using the "Guessoor" scheduling algorithm, it runs quite quickly even on
+By default BALLS will run using the "Guessooor" scheduling algorithm, it runs quite quickly even on
 unconstrained schedules but _is not guaranteed to result in the optimal scheduling_. To tune the
 likelihood the result approaches the optimal scheduling you can play around with the `--guess`
 parameter. Lower will make the scheduler run slower but be more likely to output an optimal result,
