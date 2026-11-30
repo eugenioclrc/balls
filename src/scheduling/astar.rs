@@ -3,7 +3,8 @@ use crate::scheduling::ir::IRGraph;
 use crate::scheduling::{BackwardsMachine, ScheduleInfo, Step};
 use crate::CommaSeparatable;
 use crate::TimeDelta;
-use std::collections::{BinaryHeap, HashMap};
+use rayon::prelude::*;
+use std::collections::{BTreeMap, BinaryHeap, HashMap};
 use std::fmt;
 use std::hash::{BuildHasherDefault, Hash, Hasher};
 use std::time::Instant;
@@ -346,30 +347,261 @@ fn unpack(packed: &[u32], m: &mut BackwardsMachine) {
         .extend(blocked_by.iter().map(|&b| (b != u32::MAX).then_some(b)));
 }
 
-impl Ord for Pending {
-    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        (other.cost, other.blocked).cmp(&(self.cost, self.blocked))
+/// Pending states bucketed by `(cost, blocked)`; each bucket pops its newest state first.
+type Frontier = BTreeMap<(u32, u32), Vec<Pending>>;
+
+fn push(frontier: &mut Frontier, pending: Pending) {
+    frontier
+        .entry((pending.cost, pending.blocked))
+        .or_default()
+        .push(pending);
+}
+
+/// Pops up to `limit` states that share the lowest pending cost.
+fn take_batch(frontier: &mut Frontier, limit: usize) -> Vec<Pending> {
+    let mut batch = Vec::new();
+    while batch.len() < limit {
+        let Some(mut bucket) = frontier.first_entry() else {
+            break;
+        };
+        if batch
+            .first()
+            .is_some_and(|p: &Pending| p.cost != bucket.key().0)
+        {
+            break;
+        }
+        let states = bucket.get_mut();
+        let take = (limit - batch.len()).min(states.len());
+        batch.extend(states.drain(states.len() - take..).rev());
+        if states.is_empty() {
+            bucket.remove();
+        }
+    }
+    batch
+}
+
+/// Shards of `explored`, each merged by one thread. The shard takes middle hash bits, since
+/// hashbrown indexes buckets with the low bits and tags them with the top ones.
+const SHARDS: usize = 32;
+/// Batches start at one state and grow by one per `BATCH_GROWTH` expansions, so small macros keep
+/// the sequential best-first dive. Batch sizes depend only on the search, never on the thread count.
+const BATCH_GROWTH: usize = 64;
+const MAX_BATCH: usize = 4096;
+/// Smaller batches run on the calling thread, so small macros never start the thread pool.
+const PARALLEL_BATCH: usize = 64;
+const CHUNK: usize = 16;
+
+fn shard_of(key: u64) -> usize {
+    (key >> 32) as usize % SHARDS
+}
+
+/// A child at the batch's cost, not yet known to beat the stored entry of its shard.
+struct Candidate {
+    key: u64,
+    /// Position in the sequential order: batch index, then action index.
+    seq: u64,
+    explored: Explored,
+    /// `None` for a complete schedule.
+    pending: Option<Pending>,
+}
+
+struct Expanded {
+    /// Cost of each state's next pricier children, in batch order.
+    next: Vec<Option<u32>>,
+    by_shard: Vec<Vec<Candidate>>,
+    expanded: usize,
+    explored: usize,
+}
+
+struct Merged {
+    /// Accepted states with their `seq`, so they are queued in sequential order: the shard of a
+    /// state depends on its hash, and ahash seeds differ per process.
+    accepted: Vec<(u64, Pending)>,
+    /// First complete schedule of the shard: `(seq, key, cost)`.
+    end: Option<(u64, u64, u32)>,
+    collisions: usize,
+}
+
+struct Scratch {
+    state: BackwardsMachine,
+    child: BackwardsMachine,
+    steps: Vec<Step>,
+}
+
+struct Layer<'a> {
+    info: ScheduleInfo<'a>,
+    max_stack_depth: usize,
+    explored: &'a [ExploredMap],
+    start: &'a BackwardsMachine,
+}
+
+impl Layer<'_> {
+    fn get(&self, key: u64) -> Option<&Explored> {
+        self.explored[shard_of(key)].get(&key)
+    }
+
+    fn expand_chunk(&self, first: usize, chunk: &[Pending]) -> Expanded {
+        let mut scratch = Scratch {
+            state: self.start.clone(),
+            child: self.start.clone(),
+            steps: Vec::new(),
+        };
+        let mut out = Expanded {
+            next: Vec::with_capacity(chunk.len()),
+            by_shard: (0..SHARDS).map(|_| Vec::new()).collect(),
+            expanded: 0,
+            explored: 0,
+        };
+        for (offset, item) in chunk.iter().enumerate() {
+            let next = self.expand((first + offset) as u64, item, &mut scratch, &mut out);
+            out.next.push(next);
+        }
+        out
+    }
+
+    /// Stores the children that cost exactly `item.cost` and returns the cost of the cheapest
+    /// pricier one. Cheaper children were handled when the state was popped at their cost.
+    fn expand(
+        &self,
+        index: u64,
+        item: &Pending,
+        s: &mut Scratch,
+        out: &mut Expanded,
+    ) -> Option<u32> {
+        unpack(&item.state, &mut s.state);
+        let came_from = hash_one_off(&s.state);
+        if self.get(came_from).is_some_and(|e| e.cost < item.g) {
+            return None;
+        }
+        out.expanded += 1;
+        let mut next = None;
+        for (action_index, action) in get_actions(self.info, &s.state).enumerate() {
+            s.child.stack.clone_from(&s.state.stack);
+            s.child.blocked_by.clone_from(&s.state.blocked_by);
+            s.steps.clear();
+            let Ok(at_end) = s.child.apply(self.info, action, &mut s.steps) else {
+                continue;
+            };
+            if s.child.stack.len() > self.max_stack_depth {
+                continue;
+            }
+            let cost = item.g + s.steps.iter().map(Step::cost).sum::<u32>();
+            if cost != item.cost {
+                if cost > item.cost {
+                    next = Some(next.map_or(cost, |n: u32| n.min(cost)));
+                }
+                continue;
+            }
+            out.explored += 1;
+            let key = hash_one_off(&s.child);
+            if self.get(key).is_some_and(|e| cost >= e.cost) {
+                continue;
+            }
+            let pending = (!at_end).then(|| Pending {
+                cost,
+                blocked: s.child.total_blocked(),
+                g: cost,
+                state: pack(&s.child),
+            });
+            out.by_shard[shard_of(key)].push(Candidate {
+                key,
+                seq: (index << 32) | action_index as u64,
+                explored: Explored {
+                    came_from,
+                    cost,
+                    steps: s.steps.clone(),
+                },
+                pending,
+            });
+        }
+        next
     }
 }
 
-impl PartialOrd for Pending {
-    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-        Some(self.cmp(other))
+/// Inserts candidates in sequential order, so the first one to reach a state wins as it would on
+/// one thread.
+fn merge(explored: &mut ExploredMap, chunks: Vec<Vec<Candidate>>) -> Merged {
+    let mut merged = Merged {
+        accepted: Vec::new(),
+        end: None,
+        collisions: 0,
+    };
+    for candidate in chunks.into_iter().flatten() {
+        let cost = candidate.explored.cost;
+        if explored.get(&candidate.key).is_some_and(|e| cost >= e.cost) {
+            continue;
+        }
+        let out = explored.insert(candidate.key, candidate.explored);
+        merged.collisions += usize::from(out.is_some());
+        match candidate.pending {
+            Some(pending) => merged.accepted.push((candidate.seq, pending)),
+            None => merged.end = merged.end.or(Some((candidate.seq, candidate.key, cost))),
+        }
     }
+    merged
 }
 
-impl PartialEq for Pending {
-    fn eq(&self, other: &Self) -> bool {
-        self.cmp(other).is_eq()
+/// Expands one batch in parallel and merges it into `explored` by shard. Returns the first
+/// complete schedule in sequential order as `(cost, key)`.
+fn search_batch(
+    layer: &Layer,
+    batch: Vec<Pending>,
+    explored: &mut [ExploredMap],
+    frontier: &mut Frontier,
+    tracker: &mut SchedulingTracker,
+) -> Option<(u32, u64)> {
+    let parallel = batch.len() >= PARALLEL_BATCH;
+    let layer = Layer { explored, ..*layer };
+    let expand = |(i, chunk): (usize, &[Pending])| layer.expand_chunk(i * CHUNK, chunk);
+    let expanded: Vec<Expanded> = if parallel {
+        batch.par_chunks(CHUNK).enumerate().map(expand).collect()
+    } else {
+        batch.chunks(CHUNK).enumerate().map(expand).collect()
+    };
+
+    let mut by_shard: Vec<Vec<Vec<Candidate>>> = (0..SHARDS).map(|_| Vec::new()).collect();
+    let mut next = Vec::with_capacity(batch.len());
+    for chunk in expanded {
+        tracker.total_expanded += chunk.expanded;
+        tracker.total_explored += chunk.explored;
+        next.extend(chunk.next);
+        for (shard, candidates) in by_shard.iter_mut().zip(chunk.by_shard) {
+            if !candidates.is_empty() {
+                shard.push(candidates);
+            }
+        }
     }
+    for (item, next) in batch.into_iter().zip(next) {
+        if let Some(cost) = next {
+            push(frontier, Pending { cost, ..item });
+        }
+    }
+
+    let merged: Vec<Merged> = if parallel {
+        let shards = explored.par_iter_mut().zip(by_shard);
+        shards.map(|(map, chunks)| merge(map, chunks)).collect()
+    } else {
+        let shards = explored.iter_mut().zip(by_shard);
+        shards.map(|(map, chunks)| merge(map, chunks)).collect()
+    };
+    tracker.total_collisions += merged.iter().map(|shard| shard.collisions).sum::<usize>();
+    if let Some((_, key, cost)) = merged.iter().filter_map(|shard| shard.end).min() {
+        return Some((cost, key));
+    }
+    let mut accepted: Vec<_> = merged
+        .into_iter()
+        .flat_map(|shard| shard.accepted)
+        .collect();
+    accepted.sort_unstable_by_key(|&(seq, _)| seq);
+    accepted.into_iter().for_each(|(_, p)| push(frontier, p));
+    None
 }
 
-impl Eq for Pending {}
-
-/// Dijkstra over the SWAP cost. Each generated end updates the best complete schedule, including the
-/// final stack adjustment, which can cost several SWAPs. Candidates that cannot beat it are dropped.
-/// Expansion is partial: a state only stores children of the cost it is popped at and is requeued
-/// for its pricier ones, so most children in the optimal layer are never created.
+/// Dijkstra over the SWAP cost. The first generated end of the cheapest layer is optimal, since the
+/// final stack adjustment is part of its cost. Expansion is partial: a state only stores children
+/// of the cost it is popped at and is requeued for its pricier ones, so most children in the
+/// optimal layer are never created. States of one cost are expanded in parallel batches, and the
+/// result does not depend on the thread count.
 pub(crate) fn schedule_dijkstra(
     graph: &IRGraph,
     max_stack_depth: usize,
@@ -400,99 +632,38 @@ pub(crate) fn schedule_dijkstra(
         return Ok((steps, tracker));
     }
 
-    let mut explored = ExploredMap::default();
-    let mut frontier = BinaryHeap::from([Pending {
-        cost: 0,
-        blocked: start.total_blocked(),
-        g: 0,
-        state: pack(&start),
-    }]);
-    let mut state = start;
-    let mut best: Option<(u32, u64)> = None;
-    // Reused for every candidate; stored copies are allocated only when the cost improves.
-    let mut child = BackwardsMachine::new(vec![], vec![]);
-    let mut steps = Vec::new();
-    'search: while let Some(Pending {
-        cost,
-        blocked,
-        g,
-        state: packed,
-    }) = frontier.pop()
-    {
-        unpack(&packed, &mut state);
-        // Every pending state costs at least `cost`, so none can beat the best end.
-        if best.is_some_and(|(best_cost, _)| cost >= best_cost) {
-            break;
+    let mut explored: Vec<ExploredMap> = (0..SHARDS).map(|_| ExploredMap::default()).collect();
+    let mut frontier = Frontier::new();
+    push(
+        &mut frontier,
+        Pending {
+            cost: 0,
+            blocked: start.total_blocked(),
+            g: 0,
+            state: pack(&start),
+        },
+    );
+    let layer = Layer {
+        info,
+        max_stack_depth,
+        explored: &[],
+        start: &start,
+    };
+    let (cost, mut key) = loop {
+        let limit = (tracker.total_expanded / BATCH_GROWTH).clamp(1, MAX_BATCH);
+        let batch = take_batch(&mut frontier, limit);
+        if batch.is_empty() {
+            return Err(no_schedule());
         }
-        let came_from = hash_one_off(&state);
-        if explored.get(&came_from).is_some_and(|e| e.cost < g) {
-            continue;
+        let end = search_batch(&layer, batch, &mut explored, &mut frontier, &mut tracker);
+        if let Some(end) = end {
+            break end;
         }
-        tracker.total_expanded += 1;
-        let mut next = None;
-        for action in get_actions(info, &state) {
-            child.stack.clone_from(&state.stack);
-            child.blocked_by.clone_from(&state.blocked_by);
-            steps.clear();
-            let Ok(at_end) = child.apply(info, action, &mut steps) else {
-                continue;
-            };
-            if child.stack.len() > max_stack_depth {
-                continue;
-            }
-            let child_cost = g + steps.iter().map(Step::cost).sum::<u32>();
-            // Cheaper children were handled when this state was popped at their cost.
-            if child_cost != cost {
-                if child_cost > cost {
-                    next = Some(next.map_or(child_cost, |n: u32| n.min(child_cost)));
-                }
-                continue;
-            }
-            tracker.total_explored += 1;
-            if best.is_some_and(|(best_cost, _)| child_cost >= best_cost) {
-                continue;
-            }
-            let key = hash_one_off(&child);
-            if explored.get(&key).is_some_and(|e| child_cost >= e.cost) {
-                continue;
-            }
-            let out = explored.insert(
-                key,
-                Explored {
-                    came_from,
-                    cost: child_cost,
-                    steps: steps.clone(),
-                },
-            );
-            tracker.total_collisions += usize::from(out.is_some());
-            if at_end {
-                best = Some((child_cost, key));
-                if child_cost == cost {
-                    break 'search;
-                }
-            } else {
-                frontier.push(Pending {
-                    cost: child_cost,
-                    blocked: child.total_blocked(),
-                    g: child_cost,
-                    state: pack(&child),
-                });
-            }
-        }
-        if let Some(next) = next {
-            frontier.push(Pending {
-                cost: next,
-                blocked,
-                g,
-                state: packed,
-            });
-        }
-    }
+    };
 
-    let (cost, mut key) = best.ok_or_else(no_schedule)?;
-    let explored_size = explored.len();
+    let explored_size = explored.iter().map(ExploredMap::len).sum();
     let mut steps = vec![];
-    while let Some(e) = explored.remove(&key) {
+    while let Some(e) = explored[shard_of(key)].remove(&key) {
         steps.extend(e.steps.into_iter().rev());
         key = e.came_from;
     }

@@ -1,6 +1,7 @@
 mod proof;
 
 use balls::huff_formatter;
+use balls::parser::ast::Function;
 use balls::parser::error_printing::{print_errors, print_lex_errors, print_semantic_errors};
 use balls::parser::types::{resolve_span_span, Span};
 use balls::parser::{lexer, parser};
@@ -10,6 +11,7 @@ use balls::transformer::analysis::{validate_and_get_symbols, Symbol, Symbols};
 use balls::transformer::ir_gen::gen_ir;
 use balls::TimeDelta;
 use clap::Parser;
+use rayon::prelude::*;
 use std::time::Instant;
 
 const DEFAULT_GUESSOR_FACTOR: f32 = 0.035;
@@ -143,57 +145,67 @@ fn main() {
             return;
         }
 
-        let mut ball_macros: Vec<String> = Vec::new();
-
-        let schedule_summaries: Vec<_> = symbols
+        let functions: Vec<_> = symbols
             .values()
             .filter_map(|symbol| match &symbol.inner {
                 Symbol::Function(func) => Some(func),
                 _ => None,
             })
-            .map(|func| {
-                let start = Instant::now();
-                let (ir_graph, value_sources, assignments) = gen_ir(func, &symbols);
-                let preprocessing_time = start.elapsed().as_secs_f64();
-
-                let (steps, tracker) = if args.proof.prove_swaps {
-                    let steps = args
-                        .proof
-                        .schedule(&func.ident, &ir_graph, &value_sources, max_stack_depth)
-                        .unwrap_or_else(|error| {
-                            eprintln!("Failed to prove swaps for {}: {error}", func.ident);
-                            std::process::exit(1);
-                        });
-                    (steps, None)
-                } else {
-                    let schedule = if args.dijkstra {
-                        Dijkstra.try_schedule(&ir_graph, max_stack_depth)
-                    } else {
-                        Guessooor::new(args.guess).try_schedule(&ir_graph, max_stack_depth)
-                    };
-                    let (steps, tracker) = schedule.unwrap_or_else(|err| {
-                        eprintln!("Failed to schedule macro {}: {err}", func.ident);
-                        std::process::exit(1);
-                    });
-                    (steps, Some(tracker))
-                };
-
-                let output = huff_formatter::format_with_stack_comments(
-                    func,
-                    &symbols,
-                    &ir_graph,
-                    value_sources.as_slice(),
-                    assignments.as_slice(),
-                    steps,
-                    args.comment,
-                    args.indent,
-                );
-
-                ball_macros.push(output);
-
-                (func.ident.clone(), tracker, preprocessing_time)
-            })
             .collect();
+
+        let compile_macro = |func: &&Function| {
+            let start = Instant::now();
+            let (ir_graph, value_sources, assignments) = gen_ir(func, &symbols);
+            let preprocessing_time = start.elapsed().as_secs_f64();
+
+            let (steps, tracker) = if args.proof.prove_swaps {
+                let steps = args
+                    .proof
+                    .schedule(&func.ident, &ir_graph, &value_sources, max_stack_depth)
+                    .map_err(|error| {
+                        format!("Failed to prove swaps for {}: {error}", func.ident)
+                    })?;
+                (steps, None)
+            } else {
+                let schedule = if args.dijkstra {
+                    Dijkstra.try_schedule(&ir_graph, max_stack_depth)
+                } else {
+                    Guessooor::new(args.guess).try_schedule(&ir_graph, max_stack_depth)
+                };
+                let (steps, tracker) = schedule
+                    .map_err(|err| format!("Failed to schedule macro {}: {err}", func.ident))?;
+                (steps, Some(tracker))
+            };
+
+            let output = huff_formatter::format_with_stack_comments(
+                func,
+                &symbols,
+                &ir_graph,
+                value_sources.as_slice(),
+                assignments.as_slice(),
+                steps,
+                args.comment,
+                args.indent,
+            );
+            Ok::<_, String>((output, (func.ident.clone(), tracker, preprocessing_time)))
+        };
+
+        // Proofs stay sequential: they run external solvers and stop at the first failure.
+        // Schedulers run one macro per thread; collecting keeps the source order and reports the
+        // first failing macro in that order.
+        let compiled = if args.proof.prove_swaps {
+            functions.iter().map(compile_macro).collect()
+        } else {
+            let results: Vec<_> = functions.par_iter().map(compile_macro).collect();
+            results.into_iter().collect::<Result<Vec<_>, _>>()
+        };
+        let (ball_macros, schedule_summaries): (Vec<_>, Vec<_>) = compiled
+            .unwrap_or_else(|error| {
+                eprintln!("{error}");
+                std::process::exit(1);
+            })
+            .into_iter()
+            .unzip();
 
         let full_balls = ball_macros.join("\n\n");
         match args.output_path {

@@ -462,3 +462,46 @@ fn sat_cli_exports_independently_verifiable_proofs() {
         );
     }
 }
+
+#[test]
+fn dijkstra_output_ignores_thread_count() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/permit_ma.balls");
+    let run = |threads: &str| {
+        let output = Command::new(env!("CARGO_BIN_EXE_balls"))
+            .env("RAYON_NUM_THREADS", threads)
+            .args(["--dijkstra", "--max-stack-depth", "10"])
+            .arg(&source)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        output.stdout
+    };
+    let sequential = run("1");
+    // Each process also draws new ahash seeds, which decide the shard of every state.
+    assert_eq!(sequential, run("4"));
+    assert_eq!(sequential, run("4"));
+}
+
+#[test]
+fn parallel_macros_keep_order_and_first_error() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/Math.balls");
+    let sequential = Command::new(env!("CARGO_BIN_EXE_balls"))
+        .env("RAYON_NUM_THREADS", "1")
+        .arg(&source)
+        .output()
+        .unwrap();
+    let parallel = compile(&source, &[]);
+    assert!(parallel.status.success(), "{parallel:?}");
+    assert_eq!(sequential.stdout, parallel.stdout);
+
+    let failing = "fn B(a, b) -> (a, b) {} fn A(a, b) -> (a, b) {} fn C(a, b) -> (a, b) {}";
+    for _ in 0..4 {
+        let output = compile_source(failing, &["--max-stack-depth", "1"]);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success());
+        assert!(
+            stderr.starts_with("Failed to schedule macro A:"),
+            "{stderr}"
+        );
+    }
+}

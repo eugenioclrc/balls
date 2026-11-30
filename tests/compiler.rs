@@ -265,4 +265,9 @@ fn dijkstra_finds_minimum_swaps_for_permit() {
         .filter(|step| matches!(step, Step::Swap(_)))
         .count();
     assert_eq!(swaps, 2);
+    // Depth 10 reaches the parallel batches, so this checks the stitched path is a legal schedule.
+    assert_eq!(
+        balls::scheduling::exact::verify_swap_witness(&graph, 10, &steps),
+        Ok(2)
+    );
 }

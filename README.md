@@ -52,12 +52,13 @@ region between `// balls-insert-start` and `// balls-insert-end`. [Merkle templa
 | Mode | CLI option | When to use it |
 |---|---|---|
 | Guessooor | Default | Get a schedule quickly. `--guess` tunes the heuristic (default `0.035`). Larger values favor speed and can produce more swaps. |
-| Dijkstra | `--dijkstra` | Search the backward scheduler's action graph by SWAP cost. Large macros can take longer. |
+| Dijkstra | `--dijkstra` | Search the backward scheduler's action graph by SWAP cost, expanding states of equal cost on all cores. Large macros can take longer. |
 | SWAP proof | `--prove-swaps --max-stack-depth N` | Find the minimum SWAP count at a chosen depth. The forward oracle can produce a certificate for an independent check. |
 
-Guessooor and Dijkstra default to the EVM stack limit of 1,024. A smaller limit can shorten the
-search and can also rule out valid schedules. Use `--verbose` to see how many states the
-scheduler explored and how much time it spent on each macro.
+Guessooor and Dijkstra schedule the macros of a file in parallel. `RAYON_NUM_THREADS` limits the
+threads without changing the output. Both default to the EVM stack limit of 1,024. A smaller limit
+can shorten the search and can also rule out valid schedules. Use `--verbose` to see how many
+states the scheduler explored and how much time it spent on each macro.
 
 ```sh
 balls --dijkstra --max-stack-depth 10 --verbose examples/permit_ma.balls
@@ -65,25 +66,26 @@ balls --dijkstra --max-stack-depth 10 --verbose examples/permit_ma.balls
 
 ## Benchmark against Philogy's BALLS
 
-On `permit_ma` at depth 10, Dijkstra went from **263.0 ms to 65.5 ms** in BALLS 0.0.2.
-That is 75% less compile time and 90% less peak memory than Philogy's 0.0.1. Both compilers
+On `permit_ma` at depth 10, Dijkstra in BALLS 0.0.3 takes **55.7 ms** against **240.2 ms** for Philogy's 0.0.1.
+That is 77% less compile time and 88% less peak memory. Both compilers
 emitted two `SWAP` instructions. [Upstream revision 65b4c04](https://github.com/Philogy/balls/commit/65b4c04637dc532f18073234443e8beba1e20e3f)
 
 | Example (depth) | Scheduler | Philogy (ms) | Fork (ms) | Speedup | Peak RSS (MiB) | SWAPs |
 |---|---|---:|---:|---:|---:|---:|
-| merkle (1024) | Guessooor | 5.9 | 4.3 | 1.39× | 17.1 → 4.0 | 3 → 3 |
-| merkle (1024) | Dijkstra | 5.7 | 4.3 | 1.32× | 19.4 → 3.6 | 3 → 3 |
-| transfer_ma (1024) | Guessooor | 5.4 | 4.2 | 1.29× | 18.4 → 4.1 | 1 → 1 |
-| transfer_ma (1024) | Dijkstra | 8.5 | 3.9 | 2.16× | 55.4 → 3.5 | 1 → 1 |
-| permit_ma (10) | Guessooor | 9.9 | 6.8 | 1.47× | 30.7 → 6.6 | 3 → 3 |
-| permit_ma (10) | Dijkstra | 263.0 | 65.5 | 4.02× | 342.3 → 34.6 | 2 → 2 |
+| merkle (1024) | Guessooor | 5.0 | 4.2 | 1.20× | 17.0 → 4.0 | 3 → 3 |
+| merkle (1024) | Dijkstra | 4.9 | 4.4 | 1.12× | 19.3 → 3.8 | 3 → 3 |
+| transfer_ma (1024) | Guessooor | 4.8 | 3.9 | 1.23× | 18.3 → 4.2 | 1 → 1 |
+| transfer_ma (1024) | Dijkstra | 8.1 | 4.2 | 1.94× | 55.3 → 3.8 | 1 → 1 |
+| permit_ma (10) | Guessooor | 7.6 | 6.3 | 1.20× | 30.6 → 6.5 | 3 → 3 |
+| permit_ma (10) | Dijkstra | 240.2 | 55.7 | 4.31× | 342.2 → 42.2 | 2 → 2 |
 
-The fork packs queued Dijkstra states and defers more expensive transitions. It also preserves
-memory dependencies across internal calls, supports Huff Neo's `__ERROR` as a stack value,
-and can certify the minimum SWAP count for a macro's intermediate representation at a given depth.
+The fork packs queued Dijkstra states, defers more expensive transitions and expands states of
+equal cost in parallel. It also preserves memory dependencies across internal calls, supports
+Huff Neo's `__ERROR` as a stack value, and can certify the minimum SWAP count for a macro's
+intermediate representation at a given depth.
 
 Both compilers ran the same upstream examples on an Apple M4 Pro with macOS 27.2.1 and
-rustc 1.99.1. CLI wall time (including startup) and peak resident memory are medians of ten runs
+rustc 1.101.0-nightly. CLI wall time (including startup) and peak resident memory are medians of ten runs
 after one warm-up per binary, alternating which ran first. Guessooor used its default factor of
 0.035. Arrows show Philogy → fork. SWAP counts cover the emitted Huff before macro expansion.
 
