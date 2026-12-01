@@ -66,18 +66,18 @@ balls --dijkstra --max-stack-depth 10 --verbose examples/permit_ma.balls
 
 ## Benchmark against Philogy's BALLS
 
-On `permit_ma` at depth 10, Dijkstra in BALLS 0.0.3 takes **55.7 ms** against **240.2 ms** for Philogy's 0.0.1.
-That is 77% less compile time and 88% less peak memory. Both compilers
+On `permit_ma` at depth 10, Dijkstra in BALLS 0.0.4 takes **53.8 ms** against **218.8 ms** for Philogy's 0.0.1.
+That is 75% less compile time and 88% less peak memory. Both compilers
 emitted two `SWAP` instructions. [Upstream revision 65b4c04](https://github.com/Philogy/balls/commit/65b4c04637dc532f18073234443e8beba1e20e3f)
 
 | Example (depth) | Scheduler | Philogy (ms) | Fork (ms) | Speedup | Peak RSS (MiB) | SWAPs |
 |---|---|---:|---:|---:|---:|---:|
-| merkle (1024) | Guessooor | 5.0 | 4.2 | 1.20× | 17.0 → 4.0 | 3 → 3 |
-| merkle (1024) | Dijkstra | 4.9 | 4.4 | 1.12× | 19.3 → 3.8 | 3 → 3 |
-| transfer_ma (1024) | Guessooor | 4.8 | 3.9 | 1.23× | 18.3 → 4.2 | 1 → 1 |
-| transfer_ma (1024) | Dijkstra | 8.1 | 4.2 | 1.94× | 55.3 → 3.8 | 1 → 1 |
-| permit_ma (10) | Guessooor | 7.6 | 6.3 | 1.20× | 30.6 → 6.5 | 3 → 3 |
-| permit_ma (10) | Dijkstra | 240.2 | 55.7 | 4.31× | 342.2 → 42.2 | 2 → 2 |
+| merkle (1024) | Guessooor | 4.6 | 3.9 | 1.17× | 16.9 → 4.9 | 3 → 3 |
+| merkle (1024) | Dijkstra | 4.2 | 3.7 | 1.13× | 19.3 → 4.4 | 3 → 3 |
+| transfer_ma (1024) | Guessooor | 4.0 | 3.4 | 1.17× | 18.3 → 4.7 | 1 → 1 |
+| transfer_ma (1024) | Dijkstra | 6.9 | 3.6 | 1.95× | 55.7 → 4.3 | 1 → 1 |
+| permit_ma (10) | Guessooor | 6.2 | 5.4 | 1.16× | 30.6 → 7.0 | 3 → 3 |
+| permit_ma (10) | Dijkstra | 218.8 | 53.8 | 4.07× | 342.2 → 42.7 | 2 → 2 |
 
 The fork packs queued Dijkstra states, defers more expensive transitions and expands states of
 equal cost in parallel. It also preserves memory dependencies across internal calls, supports
