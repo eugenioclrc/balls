@@ -271,3 +271,22 @@ fn dijkstra_finds_minimum_swaps_for_permit() {
         Ok(2)
     );
 }
+
+#[test]
+fn comments_and_blank_sources_lex() {
+    for (source, tokens) in [
+        ("fn A() {} // c", 6),
+        ("fn A() {} // c\r\n", 6),
+        ("fn A() {} /* c */", 6),
+        ("/* a */ // b\nfn A() {}", 6),
+        ("// c", 0),
+        ("// c\n", 0),
+        ("/* c */", 0),
+        ("  \n\t\n", 0),
+        ("", 0),
+    ] {
+        let lexed = lex(source).unwrap_or_else(|err| panic!("{source:?}: {err:?}"));
+        assert_eq!(lexed.len(), tokens, "{source:?}");
+    }
+    assert!(lex("fn A() {} /* c").is_err());
+}

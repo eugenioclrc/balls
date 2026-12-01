@@ -70,7 +70,9 @@ fn ident() -> impl Parser<char, Token, Error = Simple<char>> {
 }
 
 pub fn lexer() -> impl Parser<char, Vec<Spanned<Token>>, Error = Simple<char>> {
-    let single_line_comment = just("//").then(take_until(text::newline())).to(());
+    let single_line_comment = just("//")
+        .then(take_until(text::newline().or(end())))
+        .to(());
 
     let multi_line_comment = just("/*").then(take_until(just("*/"))).to(());
 
@@ -81,11 +83,17 @@ pub fn lexer() -> impl Parser<char, Vec<Spanned<Token>>, Error = Simple<char>> {
 
     let token = symbols().or(number()).or(ident());
 
-    token
-        .map_with_span(Spanned::new)
-        .padded_by(comment.repeated())
-        .padded()
+    comment
+        .clone()
         .repeated()
+        .padded()
+        .ignore_then(
+            token
+                .map_with_span(Spanned::new)
+                .padded_by(comment.repeated())
+                .padded()
+                .repeated(),
+        )
         .then_ignore(end())
 }
 
