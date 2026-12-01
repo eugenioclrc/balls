@@ -127,7 +127,22 @@ flowchart LR
 ```
 
 BALLS tracks these read and write effects through internal calls. For external macros, declare
-their effects with `reads(...)` and `writes(...)`. [Built-in opcodes and dependencies](src/transformer/std_evm.rs)
+their effects with `reads(...)` and `writes(...)` after `stack(...)`. A `fn` can declare them too,
+and BALLS adds the effects of the calls in its body. [Built-in opcodes and dependencies](src/transformer/std_evm.rs)
+
+```text
+extern _WOWIIEE(x, y, z) stack(3, 1) reads(CONTROL_FLOW) writes(STORAGE)
+```
+
+- `reads(X)` keeps the call after the last write to `X`. Reads between the same two writes can
+  trade places.
+- `writes(X)` keeps the call after the last write to `X` and after every read since that write.
+  Writes to `X` never trade places, so `writes(X)` already orders the call against reads of `X`.
+  Listing a name in both `reads` and `writes` is an error.
+
+The built-in names are `STORAGE`, `TRANSIENT`, `MEMORY`, `MEMSIZE`, `RECEIPT_LOGS`, `BALANCES`,
+`CODE`, `RETURNDATA` and `CONTROL_FLOW`. Declare your own with `dependency LOCK` at the top level.
+Any other name is an error.
 
 An external macro that writes state, such as `writes(MEMORY)`, should also declare
 `reads(CONTROL_FLOW)`. Without it, BALLS can schedule the call after a `jump` or `jumpi`, and the
