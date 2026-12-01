@@ -129,6 +129,10 @@ flowchart LR
 BALLS tracks these read and write effects through internal calls. For external macros, declare
 their effects with `reads(...)` and `writes(...)`. [Built-in opcodes and dependencies](src/transformer/std_evm.rs)
 
+An external macro that writes state, such as `writes(MEMORY)`, should also declare
+`reads(CONTROL_FLOW)`. Without it, BALLS can schedule the call after a `jump` or `jumpi`, and the
+jump skips the write. The built-in opcodes that write state already read `CONTROL_FLOW`.
+
 ## Proving the minimum number of SWAPs
 
 Proof mode counts `SWAP` instructions in each emitted macro body before call expansion. The
