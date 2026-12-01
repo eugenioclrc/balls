@@ -505,3 +505,61 @@ fn parallel_macros_keep_order_and_first_error() {
         );
     }
 }
+
+fn compile_into(huff: &str) -> (Output, String) {
+    let dir = TempDir::new();
+    let source = dir.0.join("input.balls");
+    fs::write(&source, "fn F() {}").unwrap();
+    let target = dir.0.join("target.huff");
+    fs::write(&target, huff).unwrap();
+    let output = compile(&source, &["--output-path", target.to_str().unwrap()]);
+    let written = fs::read_to_string(&target).unwrap();
+    (output, written)
+}
+
+#[test]
+fn output_path_errors_report_a_diagnostic() {
+    let dir = TempDir::new();
+    let source = dir.0.join("input.balls");
+    fs::write(&source, "fn F() {}").unwrap();
+    let missing = dir.0.join("missing.huff");
+    let output = compile(&source, &["--output-path", missing.to_str().unwrap()]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(!stderr.contains("panicked"), "{stderr}");
+    assert!(stderr.contains("Failed to read"), "{stderr}");
+    assert!(!missing.exists());
+
+    for huff in [
+        "#define macro MAIN() = takes(0) returns(0) {}\n",
+        "head\r\n// balls-insert-start\r\nold\r\n// balls-insert-end\r\ntail\r\n",
+        "head\n// balls-insert-end\nmiddle\n// balls-insert-start\ntail\n",
+    ] {
+        let (output, written) = compile_into(huff);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{huff:?}: {output:?}");
+        assert!(!stderr.contains("panicked"), "{huff:?}: {stderr}");
+        assert!(stderr.contains("balls-insert"), "{huff:?}: {stderr}");
+        assert_eq!(written, huff);
+    }
+}
+
+#[test]
+fn output_path_replaces_only_the_first_marked_region() {
+    let (output, written) = compile_into(
+        "head\n// balls-insert-start\nold\n// balls-insert-end\ntail\n\
+         // balls-insert-start\nkeep\n// balls-insert-end\n",
+    );
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert!(
+        written.starts_with("head\n// balls-insert-start\n#define macro F()"),
+        "{written}"
+    );
+    assert!(
+        written.ends_with(
+            "}\n// balls-insert-end\ntail\n// balls-insert-start\nkeep\n// balls-insert-end\n"
+        ),
+        "{written}"
+    );
+    assert!(!written.contains("old"), "{written}");
+}

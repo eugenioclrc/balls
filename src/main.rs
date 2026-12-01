@@ -66,9 +66,10 @@ fn splice_into_huff(path: &str, content_to_inject: String) -> Result<(), String>
         .find(BALLS_INSERT_START)
         .ok_or(format!("Could not find \"{}\"", BALLS_INSERT_START))?
         + BALLS_INSERT_START.len();
-    let end_index = content
+    let end_index = content[start_index..]
         .find(BALLS_INSERT_END)
-        .ok_or(format!("Could not find \"{}\"", BALLS_INSERT_END))?;
+        .ok_or(format!("Could not find \"{}\"", BALLS_INSERT_END))?
+        + start_index;
 
     let new_content = format!(
         "{}{}{}",
@@ -211,7 +212,10 @@ fn main() {
         match args.output_path {
             None => println!("{}", full_balls),
             Some(output_path) => {
-                splice_into_huff(&output_path, full_balls).unwrap();
+                if let Err(error) = splice_into_huff(&output_path, full_balls) {
+                    eprintln!("{error}");
+                    std::process::exit(1);
+                }
                 if args.verbose {
                     eprintln!("✅ Successfully inserted result into {}\n", &output_path);
                 }
