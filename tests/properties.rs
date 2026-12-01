@@ -12,9 +12,9 @@ use balls::scheduling::schedulers::{Dijkstra, Guessooor};
 use balls::scheduling::Step;
 use balls::transformer::analysis::{validate_and_get_symbols, Symbol, Symbols};
 use balls::transformer::ir_gen::gen_ir;
-use proptest::prop_assert;
+use proptest::prelude::*;
 use support::program_gen::{build_case, Case};
-use support::{choices, runner};
+use support::{choices, run_balls, runner};
 
 fn symbols_for(source: &str) -> Symbols {
     let tokens = lex(source)
@@ -145,4 +145,144 @@ fn schedules_replay_on_the_forward_model() {
     );
     assert!(scheduled.get() * 2 >= cases.get(), "too few schedules");
     assert!(with_swaps.get() > 0, "no case needed a swap");
+}
+
+const FRAGMENTS: [&str; 42] = [
+    "fn",
+    "extern",
+    "const",
+    "dependency",
+    "stack",
+    "reads",
+    "writes",
+    "->",
+    "(",
+    ")",
+    "{",
+    "}",
+    "<",
+    ">",
+    "[",
+    "]",
+    ",",
+    "=",
+    "A",
+    "B",
+    "x",
+    "y",
+    "_",
+    "x'",
+    "add",
+    "sub",
+    "sstore",
+    "sload",
+    "mstore",
+    "caller",
+    "__ERROR",
+    "MEMORY",
+    "0",
+    "1",
+    "0x",
+    "0x1f",
+    "99999999999999999999",
+    "// c\n",
+    "/* c */",
+    "\n",
+    "é",
+    "fn A(x) -> (x) {}",
+];
+
+#[test]
+fn cli_never_panics_on_token_soup() {
+    let soup = prop::collection::vec(prop::sample::select(&FRAGMENTS[..]), 0..40);
+    runner(128)
+        .run(&soup, |fragments| {
+            let source = fragments.join(" ");
+            let output = run_balls(
+                &source,
+                &["--max-stack-depth", "6"],
+                Duration::from_secs(20),
+            );
+            prop_assert!(output.is_some(), "no result within 20 s\n{source}");
+            let output = output.unwrap();
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            prop_assert!(
+                matches!(output.status.code(), Some(0 | 1)),
+                "{:?}: {stderr}\n{source}",
+                output.status
+            );
+            prop_assert!(!stderr.contains("panicked"), "{stderr}\n{source}");
+            if output.status.code() == Some(1) {
+                prop_assert!(output.stdout.is_empty(), "{output:?}\n{source}");
+            }
+            Ok(())
+        })
+        .unwrap();
+}
+
+const BODY_FRAGMENTS: [&str; 26] = [
+    "x",
+    "y",
+    "z",
+    "_",
+    "=",
+    "(",
+    ")",
+    ",",
+    "add(",
+    "sub(",
+    "sload(",
+    "mstore(",
+    "jump(",
+    "M<q>(",
+    "M<0x1>(",
+    "M(",
+    "C",
+    "q",
+    "0x1",
+    "caller()",
+    "__ERROR(",
+    "__ERROR(Boom)",
+    "A(",
+    "B<q>(",
+    "iszero(",
+    "msize()",
+];
+
+/// Wraps the soup in valid declarations, so most cases reach validation, IR generation and the
+/// schedulers instead of stopping at the parser.
+#[test]
+fn cli_never_panics_on_function_soup() {
+    let names = prop::sample::subsequence(vec!["x", "y", "_"], 0..=3);
+    let body = prop::collection::vec(prop::sample::select(&BODY_FRAGMENTS[..]), 0..24);
+    let strategy = (names.clone(), names, body, any::<bool>());
+    runner(256)
+        .run(&strategy, |(inputs, outputs, body, dijkstra)| {
+            let source = format!(
+                "extern M(z) stack(1, 1) reads(MEMORY)\nconst C\n\
+                 fn B<q>(x) -> (x) {{}}\nfn A<q>({}) -> ({}) {{ {} }}\n",
+                inputs.join(", "),
+                outputs.join(", "),
+                body.join(" ")
+            );
+            let mut args = vec!["--max-stack-depth", "6"];
+            if dijkstra {
+                args.push("--dijkstra");
+            }
+            let output = run_balls(&source, &args, Duration::from_secs(20));
+            prop_assert!(output.is_some(), "no result within 20 s\n{source}");
+            let output = output.unwrap();
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            prop_assert!(
+                matches!(output.status.code(), Some(0 | 1)),
+                "{:?}: {stderr}\n{source}",
+                output.status
+            );
+            prop_assert!(!stderr.contains("panicked"), "{stderr}\n{source}");
+            if output.status.code() == Some(1) {
+                prop_assert!(output.stdout.is_empty(), "{output:?}\n{source}");
+            }
+            Ok(())
+        })
+        .unwrap();
 }
