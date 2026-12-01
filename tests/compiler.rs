@@ -290,3 +290,23 @@ fn comments_and_blank_sources_lex() {
     }
     assert!(lex("fn A() {} /* c").is_err());
 }
+
+#[test]
+fn guessooor_accepts_any_guess_factor() {
+    use balls::scheduling::schedulers::Guessooor;
+    use balls::scheduling::{astar::AStarScheduler, exact::verify_swap_witness};
+
+    let graph = graph_for(
+        "fn MACRO(a, b, c) -> (x) { x = add(sub(a, b), mul(c, a)) }",
+        "MACRO",
+    );
+    for factor in [f32::INFINITY, 1e30, f32::NAN, -5.0, 0.0] {
+        let (steps, _) = Guessooor::new(factor)
+            .try_schedule(&graph, 1024)
+            .unwrap_or_else(|err| panic!("{factor}: {err}"));
+        assert!(
+            verify_swap_witness(&graph, 1024, &steps).is_ok(),
+            "{factor}: {steps:?}"
+        );
+    }
+}

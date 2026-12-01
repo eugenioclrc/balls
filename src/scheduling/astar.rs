@@ -286,7 +286,8 @@ pub trait AStarScheduler: Sized + Sync + Send {
                         },
                     );
                     tracker.total_collisions += if out.is_some() { 1 } else { 0 };
-                    let score = new_cost + self.estimate_remaining_cost(info, &new_state, new_cost);
+                    let score = new_cost
+                        .saturating_add(self.estimate_remaining_cost(info, &new_state, new_cost));
                     ScheduleNode {
                         state: new_state,
                         cost: new_cost,
