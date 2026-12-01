@@ -12,9 +12,11 @@ use balls::scheduling::schedulers::{Dijkstra, Guessooor};
 use balls::scheduling::Step;
 use balls::transformer::analysis::{validate_and_get_symbols, Symbol, Symbols};
 use balls::transformer::ir_gen::gen_ir;
+use num_bigint::BigUint;
 use proptest::prelude::*;
-use support::program_gen::{build_case, Case};
-use support::{choices, run_balls, runner};
+use proptest::strategy::ValueTree;
+use support::program_gen::{build_case, Case, PRELUDE_BALLS, PRELUDE_FUNCTIONS, PRELUDE_HUFF};
+use support::{choices, run_balls, runner, scratch_path};
 
 fn symbols_for(source: &str) -> Symbols {
     let tokens = lex(source)
@@ -291,4 +293,186 @@ fn cli_never_panics_on_function_soup() {
             Ok(())
         })
         .unwrap();
+}
+
+fn huff_word(value: &BigUint) -> String {
+    format!("0x{value:x}")
+}
+
+fn check_line(push: &str, expected: &BigUint, label: &str) -> String {
+    format!(
+        "    {push} {} eq {label} jumpi 0x00 0x00 revert {label}:\n",
+        huff_word(expected)
+    )
+}
+
+fn evm_test(case: &Case) -> String {
+    let mut test = format!(
+        "#define test TEST_{}() = takes(0) returns(0) {{\n    0xdeadbeef\n",
+        case.name
+    );
+    for input in case.inputs.iter().rev() {
+        test.push_str(&format!("    {}\n", huff_word(input)));
+    }
+    test.push_str(&format!("    {}()\n", case.name));
+    for (j, output) in case.outputs.iter().enumerate() {
+        test.push_str(&check_line("", output, &format!("o{j}")));
+    }
+    test.push_str(&check_line("", &BigUint::from(0xdeadbeefu32), "sent"));
+    test.push_str(&check_line("msize", &case.msize, "ms"));
+    for k in 0..3 {
+        test.push_str(&check_line(
+            &format!("0x0{k} sload"),
+            &case.storage[k],
+            &format!("s{k}"),
+        ));
+        test.push_str(&check_line(
+            &format!("0x0{k} tload"),
+            &case.transient[k],
+            &format!("t{k}"),
+        ));
+    }
+    for (p, offset) in [0x00, 0x20, 0x40].iter().enumerate() {
+        let push = format!("0x{offset:02x} mload");
+        test.push_str(&check_line(&push, &case.memory[p], &format!("m{offset}")));
+    }
+    test.push_str("    stop\n}\n");
+    test
+}
+
+/// Formats `name` from `source` with one scheduler, or `None` without a schedule at [`DEPTH`].
+fn compile_macro(source: &str, name: &str, dijkstra: bool) -> Option<String> {
+    let symbols = symbols_for(source);
+    let func = function(&symbols, name);
+    let (graph, sources, assignments) = gen_ir(func, &symbols);
+    let schedule = if dijkstra {
+        Dijkstra.try_schedule(&graph, DEPTH)
+    } else {
+        Guessooor::new(0.035).try_schedule(&graph, DEPTH)
+    };
+    let (steps, _) = schedule.ok()?;
+    Some(format_with_stack_comments(
+        func,
+        &symbols,
+        &graph,
+        &sources,
+        &assignments,
+        steps,
+        32,
+        4,
+    ))
+}
+
+/// Runs Huff Neo's test runner on `huff` and returns each test's name and whether it passed.
+fn run_hnc(huff: &str) -> Vec<(String, bool)> {
+    let path = scratch_path("evm.huff");
+    std::fs::write(&path, huff).unwrap();
+    let output = std::process::Command::new("hnc")
+        .current_dir(path.parent().unwrap())
+        .arg(&path)
+        .args(["test", "--no-proxy", "--format", "json"])
+        .output()
+        .expect("failed to run Huff Neo (hnc)");
+    let _ = std::fs::remove_file(&path);
+    let report = String::from_utf8_lossy(&output.stdout);
+    let results: Vec<(String, bool)> = report
+        .split("\"name\": \"")
+        .skip(1)
+        .map(|entry| {
+            let name = entry.split('"').next().unwrap().trim_start_matches("TEST_");
+            (name.to_string(), entry.contains("\"passed\": true"))
+        })
+        .collect();
+    assert!(
+        !results.is_empty(),
+        "no Huff Neo report: {report}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    results
+}
+
+/// Compiles every case with one scheduler and checks it in Huff Neo against its reference values.
+/// Cases without a schedule at [`DEPTH`] are skipped.
+fn evm_results(cases: &[Case], dijkstra: bool) -> Vec<(String, bool)> {
+    let prelude: String = PRELUDE_FUNCTIONS
+        .iter()
+        .map(|name| compile_macro(PRELUDE_BALLS, name, dijkstra).unwrap() + "\n\n")
+        .collect();
+    let compiled: Vec<String> = cases
+        .iter()
+        .filter_map(|case| {
+            let huff = compile_macro(&case.source, &case.name, dijkstra)?;
+            Some(format!("{huff}\n\n{}", evm_test(case)))
+        })
+        .collect();
+    compiled
+        .chunks(25)
+        .flat_map(|batch| run_hnc(&format!("{PRELUDE_HUFF}\n{prelude}{}", batch.join("\n"))))
+        .collect()
+}
+
+fn hand_written_case(expected: u64) -> Case {
+    let zero = || [BigUint::from(0u8), BigUint::from(0u8), BigUint::from(0u8)];
+    Case {
+        name: "P0".into(),
+        source: format!("{PRELUDE_BALLS}fn P0(a1) -> (v1) {{ v1 = add(a1, 0x01) }}\n"),
+        inputs: vec![BigUint::from(2u8)],
+        outputs: vec![BigUint::from(expected)],
+        storage: zero(),
+        transient: zero(),
+        memory: zero(),
+        msize: BigUint::from(0u8),
+    }
+}
+
+#[test]
+#[ignore = "requires Huff Neo (hnc)"]
+fn evm_harness_detects_a_wrong_expectation() {
+    assert_eq!(
+        evm_results(&[hand_written_case(3)], false),
+        [("P0".to_string(), true)]
+    );
+    assert_eq!(
+        evm_results(&[hand_written_case(4)], false),
+        [("P0".to_string(), false)]
+    );
+}
+
+#[test]
+#[ignore = "requires Huff Neo (hnc)"]
+fn evm_matches_reference() {
+    let mut runner = runner(200);
+    let strategy = choices();
+    let count = runner.config().cases as usize;
+    let cases: Vec<Case> = (0..count)
+        .map(|i| {
+            let bytes = strategy.new_tree(&mut runner).unwrap().current();
+            build_case(&format!("P{i}"), &bytes)
+        })
+        .collect();
+    for dijkstra in [false, true] {
+        let results = evm_results(&cases, dijkstra);
+        let failed: Vec<&str> = results
+            .iter()
+            .filter(|(_, passed)| !passed)
+            .map(|(name, _)| {
+                let case = cases.iter().find(|case| case.name == *name).unwrap();
+                case.source.strip_prefix(PRELUDE_BALLS).unwrap()
+            })
+            .collect();
+        assert!(
+            failed.is_empty(),
+            "dijkstra={dijkstra}: {} of {} failed\n{}",
+            failed.len(),
+            results.len(),
+            failed.join("\n")
+        );
+        assert!(
+            results.len() * 2 >= cases.len(),
+            "dijkstra={dijkstra}: only {} of {} cases ran",
+            results.len(),
+            cases.len()
+        );
+        eprintln!("dijkstra={dijkstra}: {} cases passed", results.len());
+    }
 }
