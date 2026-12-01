@@ -60,7 +60,18 @@ fn generated_cases_are_valid_balls() {
 
 const DEPTH: usize = 8;
 const ORACLE_STATES: usize = 5_000;
-const SLOW_CASE: Duration = Duration::from_secs(5);
+/// Per-case time limit, `BALLS_FUZZ_SLOW_SECS` or 5 s. Raise it for parallel sweeps, where load
+/// alone pushes the known unused-value blowup past 5 s and would stop a seed early.
+fn slow_case() -> Duration {
+    let secs = std::env::var("BALLS_FUZZ_SLOW_SECS")
+        .map(|value| {
+            value
+                .parse()
+                .expect("BALLS_FUZZ_SLOW_SECS must be a number")
+        })
+        .unwrap_or(5);
+    Duration::from_secs(secs)
+}
 
 fn swaps(steps: &[Step]) -> u32 {
     steps
@@ -74,6 +85,7 @@ fn schedules_replay_on_the_forward_model() {
     let scheduled = Cell::new(0u32);
     let with_swaps = Cell::new(0u32);
     let cases = Cell::new(0u32);
+    let slow_limit = slow_case();
     runner(256)
         .run(&choices(), |bytes| {
             let start = Instant::now();
@@ -135,7 +147,7 @@ fn schedules_replay_on_the_forward_model() {
                 with_swaps.set(with_swaps.get() + u32::from(best > 0));
             }
             let elapsed = start.elapsed();
-            prop_assert!(elapsed < SLOW_CASE, "took {elapsed:?}\n{source}");
+            prop_assert!(elapsed < slow_limit, "took {elapsed:?}\n{source}");
             Ok(())
         })
         .unwrap();

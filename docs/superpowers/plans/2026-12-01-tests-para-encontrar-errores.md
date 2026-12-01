@@ -29,12 +29,16 @@ Sondeos del 2026-12-01 sobre `299216b`, con el binario debug salvo donde se indi
 | H3 | Fuente que termina en `// comentario` sin salto de línea | Error léxico "Unexpected EOF" | Tarea 2, arreglar |
 | H4 | Fuente sin tokens: `/* c */`, `// c\n` o solo espacios | Error léxico. El archivo vacío sí compila | Tarea 2, arreglar |
 | H5 | `--guess inf` o `--guess 1e30` | Debug: panic "attempt to add with overflow" en `src/scheduling/astar.rs:289`. Release: la suma desborda sin aviso | Tarea 3, arreglar |
-| H6 | `fn G(dest) { mstore(0, 1) jump(dest) }` y `fn F(dest, c, v) { mstore(0, v) jumpi(dest, c) }` | Los dos schedulers emiten el salto antes del `mstore`. En `std_evm.rs`, `mstore`, `mstore8`, `mcopy` y los `*copy` no leen `CONTROL_FLOW`; `sstore`, `tstore` y `log*` sí | Tarea 5, fijar. Falta decidir si es error o diseño |
+| H6 | `fn G(dest) { mstore(0, 1) jump(dest) }` y `fn F(dest, c, v) { mstore(0, v) jumpi(dest, c) }` | Los dos schedulers emiten el salto antes del `mstore`. En `std_evm.rs`, `mstore`, `mstore8`, `mcopy` y los `*copy` no leen `CONTROL_FLOW`; `sstore`, `tstore` y `log*` sí | Task 5, arreglado: todo opcode que escribe estado lee `CONTROL_FLOW` (decisión del 2026-12-01: es un error) |
 | H7 | `fn F(a1, …, a12) {}` | No termina en 20 s en release con ningún scheduler. Con 10 entradas tarda 2,6 s y 1,3 s. Una macro aleatoria de 7 sentencias superó 30 s | Tarea 5, fijar. El arreglo es otro plan |
 | H8 | 3.000 llamadas anidadas, `iszero(iszero(…))` | Desborda la pila y el proceso aborta por señal | Tarea 5, fijar |
 | H9 | `.github/workflows/ci.yml` | Corre clippy, build y fmt. No corre `cargo test` | Tarea 0, arreglar |
 | H10 | Bucle final de `get_standard_opcodes_and_deps` | Recorre `op.reads` dos veces y nunca valida `op.writes` | Tarea 4, arreglar |
 | H11 | `examples/erc20_balance_of.balls` | No compila: usa `_REQUIRE_NOT` sin declararlo con `extern` | Tarea 4, arreglar |
+
+| H12 | Barrido de la Task 10 con límite de 5 s por caso y 14 procesos en paralelo | Las 32 semillas cortaron en un caso lento. Medidos solos, los programas mínimos (2 o 3 entradas, 4 o 5 sentencias, profundidad 8) tardan entre 0,3 y 4,8 s con Guessooor y entre 0,1 y 1,0 s con Dijkstra en debug. Es H7 en programas chicos | Fijado por H7; límite configurable con `BALLS_FUZZ_SLOW_SECS` |
+
+Resultado del barrido del 2026-12-01, con `BALLS_FUZZ_SLOW_SECS=120`: 32 semillas por 2.000 casos pasan las seis propiedades (replay en el modelo hacia adelante, las dos sopas para la CLI y el diferencial en Huff Neo con los dos schedulers). Ningún error de corrección nuevo. Cobertura de líneas: 85,05 % → 90,31 % (`error_printing.rs` 92,4 %, `analysis.rs` 94,2 %, `main.rs` 93,7 %).
 
 Menores, sin tarea en este plan: `x = 0x` reporta "Top-level expression not allowed"; `A<X>()` con `const X` dice "Undeclared local macro arg, constant" aunque ahí no se aceptan constantes; `fn A'()` emite `#define macro A'()`; `fn A(a) -> (o) { o = A(a) }` compila a una macro que se invoca a sí misma; `SemanticError::ReadAndWrite` no se construye en ningún lado; `permit_ma` con `--dijkstra` y profundidad 1024 tarda 18,9 s en debug.
 
@@ -292,12 +296,12 @@ Plantilla de la prueba de cada caso. Las entradas se empujan de la última a la 
 
 ### Task 10: Barrido largo, triage y cobertura
 
-- [ ] Barrido con 32 semillas, en esta máquina o en una con más núcleos que tenga la toolchain de Rust y `hnc` 1.7.1 en `PATH`. Se ejecuta el binario de pruebas directamente, desde la raíz del repositorio, para que las 32 corridas no esperen el bloqueo de Cargo:
+- [x] Barrido con 32 semillas, en esta máquina o en una con más núcleos que tenga la toolchain de Rust y `hnc` 1.7.1 en `PATH`. Se ejecuta el binario de pruebas directamente, desde la raíz del repositorio, para que las 32 corridas no esperen el bloqueo de Cargo. `BALLS_FUZZ_SLOW_SECS=120` evita que la carga del barrido convierta casos de H7 en fallas que cortan la semilla:
 
 ```sh
-bin=$(cargo test --locked --test properties --no-run 2>&1 | sed -n 's/.*(\(.*properties-[^)]*\)).*/\1/p')
-seq 1 32 | xargs -P "$(getconf _NPROCESSORS_ONLN)" -I{} sh -c \
-  "BALLS_FUZZ_SEED={} BALLS_FUZZ_CASES=2000 $bin --include-ignored > sweep-{}.log 2>&1 || echo 'seed {} failed'"
+export bin=$(cargo test --locked --test properties --no-run 2>&1 | sed -n 's/.*(\(.*properties-[^)]*\)).*/\1/p')
+seq 1 32 | xargs -P "$(getconf _NPROCESSORS_ONLN)" -n 1 sh -c \
+  'BALLS_FUZZ_SEED=$0 BALLS_FUZZ_CASES=2000 BALLS_FUZZ_SLOW_SECS=120 "$bin" --include-ignored > "sweep-$0.log" 2>&1 || echo "seed $0 failed"'
 ```
 
 - [ ] Por cada semilla que falla: repetirla sola, tomar el programa mínimo del mensaje, clasificarlo (scheduler, dependencias del IR, formateador o harness) y agregarlo como caso fijo en `fixed_programs_replay_on_the_forward_model`, o en `tests/fixtures/compiler_semantics.balls` y `.huff` si necesita la EVM. Agregar la fila a la tabla de hallazgos. Si el arreglo no es de una línea, dejar la prueba con `#[ignore = "known bug: …"]`.
