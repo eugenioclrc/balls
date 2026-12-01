@@ -1,8 +1,18 @@
 mod support;
 
+use std::cell::Cell;
+use std::time::{Duration, Instant};
+
+use balls::huff_formatter::format_with_stack_comments;
 use balls::parser::ast::Function;
 use balls::parser::{lexer::lex, parser::parse_tokens};
+use balls::scheduling::astar::AStarScheduler;
+use balls::scheduling::exact::{prove_min_swaps, verify_swap_witness, ProofStatus};
+use balls::scheduling::schedulers::{Dijkstra, Guessooor};
+use balls::scheduling::Step;
 use balls::transformer::analysis::{validate_and_get_symbols, Symbol, Symbols};
+use balls::transformer::ir_gen::gen_ir;
+use proptest::prop_assert;
 use support::program_gen::{build_case, Case};
 use support::{choices, runner};
 
@@ -44,4 +54,95 @@ fn generated_cases_are_valid_balls() {
             Ok(())
         })
         .unwrap();
+}
+
+const DEPTH: usize = 8;
+const ORACLE_STATES: usize = 5_000;
+const SLOW_CASE: Duration = Duration::from_secs(5);
+
+fn swaps(steps: &[Step]) -> u32 {
+    steps
+        .iter()
+        .filter(|step| matches!(step, Step::Swap(_)))
+        .count() as u32
+}
+
+#[test]
+fn schedules_replay_on_the_forward_model() {
+    let scheduled = Cell::new(0u32);
+    let with_swaps = Cell::new(0u32);
+    let cases = Cell::new(0u32);
+    runner(256)
+        .run(&choices(), |bytes| {
+            let start = Instant::now();
+            let case = build_case("P", &bytes);
+            let source = &case.source;
+            let symbols = symbols_for(source);
+            let func = function(&symbols, "P");
+            let (graph, sources, assignments) = gen_ir(func, &symbols);
+            let guess = Guessooor::new(0.035).try_schedule(&graph, DEPTH);
+            let dijkstra = Dijkstra.try_schedule(&graph, DEPTH);
+            prop_assert!(
+                guess.is_ok() == dijkstra.is_ok(),
+                "Guessooor {:?} vs Dijkstra {:?}\n{source}",
+                guess.as_ref().err(),
+                dijkstra.as_ref().err()
+            );
+            for (name, result) in [("Guessooor", &guess), ("Dijkstra", &dijkstra)] {
+                if let Ok((steps, _)) = result {
+                    let replayed = verify_swap_witness(&graph, DEPTH, steps);
+                    prop_assert!(
+                        replayed == Ok(swaps(steps)),
+                        "{name}: {replayed:?} for {steps:?}\n{source}"
+                    );
+                    let huff = format_with_stack_comments(
+                        func,
+                        &symbols,
+                        &graph,
+                        &sources,
+                        &assignments,
+                        steps.clone(),
+                        32,
+                        4,
+                    );
+                    prop_assert!(huff.contains("#define macro P("), "{name}: {huff}");
+                }
+            }
+            cases.set(cases.get() + 1);
+            if let (Ok((guess, _)), Ok((dijkstra, _))) = (&guess, &dijkstra) {
+                let best = swaps(dijkstra);
+                prop_assert!(
+                    best <= swaps(guess),
+                    "Dijkstra {best} > Guessooor {}\n{source}",
+                    swaps(guess)
+                );
+                let search = prove_min_swaps(&graph, DEPTH, ORACLE_STATES, None).unwrap();
+                prop_assert!(
+                    search.lower_bound <= best,
+                    "oracle lower bound {} > Dijkstra {best}\n{source}",
+                    search.lower_bound
+                );
+                prop_assert!(
+                    search.status != ProofStatus::Infeasible,
+                    "oracle infeasible, Dijkstra found {dijkstra:?}\n{source}"
+                );
+                if search.status == ProofStatus::Optimal {
+                    prop_assert!(search.upper_bound.unwrap() <= best, "{search:?}\n{source}");
+                }
+                scheduled.set(scheduled.get() + 1);
+                with_swaps.set(with_swaps.get() + u32::from(best > 0));
+            }
+            let elapsed = start.elapsed();
+            prop_assert!(elapsed < SLOW_CASE, "took {elapsed:?}\n{source}");
+            Ok(())
+        })
+        .unwrap();
+    eprintln!(
+        "{} cases, {} scheduled, {} with swaps",
+        cases.get(),
+        scheduled.get(),
+        with_swaps.get()
+    );
+    assert!(scheduled.get() * 2 >= cases.get(), "too few schedules");
+    assert!(with_swaps.get() > 0, "no case needed a swap");
 }

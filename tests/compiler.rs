@@ -382,3 +382,54 @@ fn state_writes_keep_their_order_around_jumps() {
         }
     }
 }
+
+#[test]
+fn fixed_programs_replay_on_the_forward_model() {
+    use balls::scheduling::exact::verify_swap_witness;
+    use balls::scheduling::schedulers::{Dijkstra, Guessooor};
+    use balls::scheduling::{astar::AStarScheduler, Step};
+
+    fn check(scheduler: impl AStarScheduler, graph: &balls::scheduling::ir::IRGraph, label: &str) {
+        let (steps, _) = scheduler.try_schedule(graph, 1024).unwrap();
+        let swaps = steps.iter().filter(|s| matches!(s, Step::Swap(_))).count() as u32;
+        assert_eq!(
+            verify_swap_witness(graph, 1024, &steps),
+            Ok(swaps),
+            "{label}: {steps:?}"
+        );
+    }
+
+    let examples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
+    for entry in std::fs::read_dir(examples).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_none_or(|ext| ext != "balls") {
+            continue;
+        }
+        let symbols = symbols_for(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        for (name, symbol) in &symbols {
+            if let Symbol::Function(func) = &symbol.inner {
+                let graph = gen_ir(func, &symbols).0;
+                check(
+                    Guessooor::new(0.035),
+                    &graph,
+                    &format!("{}:{name}", path.display()),
+                );
+            }
+        }
+    }
+
+    let copies = vec!["a"; 18].join(", ");
+    for source in [
+        format!("fn MACRO(a) -> ({copies}) {{}}"),
+        "fn MACRO(_, _, c) -> (_) {}".into(),
+        "fn MACRO() -> (x) { x = 1 x = 2 }".into(),
+        "fn MACRO<z>() -> (x, y, w) { x = z y = x w = z }".into(),
+        "fn MACRO(a, b) -> (x) { x = lt(b, a) }".into(),
+        "fn MACRO(a, b, n) -> (x) { x = addmod(b, a, n) }".into(),
+        "fn MACRO() -> (a, b) { a = sload(0) sstore(0, 1) b = sload(0) }".into(),
+    ] {
+        let graph = graph_for(&source, "MACRO");
+        check(Guessooor::new(0.035), &graph, &source);
+        check(Dijkstra, &graph, &source);
+    }
+}
