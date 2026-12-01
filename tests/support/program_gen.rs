@@ -377,12 +377,14 @@ pub fn build_case(name: &str, choices: &[u8]) -> Case {
     for (input, value) in input_names.iter().zip(&inputs) {
         gen.bind(input.clone(), value.clone());
     }
+    // Picked before the statements, which can use up the choices and leave only zeros.
+    let requested_outputs = gen.pick(MAX_OUTPUTS + 1);
     let statement_count = gen.pick(MAX_STATEMENTS + 1);
     let statements: Vec<String> = (0..statement_count).map(|_| gen.statement()).collect();
     let output_count = if gen.names.is_empty() {
         0
     } else {
-        gen.pick(MAX_OUTPUTS + 1)
+        requested_outputs
     };
     let (output_names, outputs): (Vec<String>, Vec<BigUint>) = (0..output_count)
         .map(|_| {

@@ -80,6 +80,27 @@ fn swaps(steps: &[Step]) -> u32 {
 }
 
 #[test]
+fn long_generated_cases_often_return_values() {
+    let (mut long, mut with_outputs) = (0, 0);
+    let mut runner = runner(512);
+    let strategy = choices();
+    for _ in 0..512 {
+        let bytes = strategy.new_tree(&mut runner).unwrap().current();
+        let case = build_case("P", &bytes);
+        let body = case.source.rsplit("fn P(").next().unwrap();
+        if body.lines().count() >= 5 {
+            long += 1;
+            with_outputs += usize::from(!case.outputs.is_empty());
+        }
+    }
+    assert!(long > 0);
+    assert!(
+        with_outputs * 2 >= long,
+        "{with_outputs} of {long} cases with 3+ statements return values"
+    );
+}
+
+#[test]
 fn slow_case_limit_is_opt_in() {
     if std::env::var_os("BALLS_FUZZ_SLOW_SECS").is_none() {
         assert_eq!(slow_case(), None);
