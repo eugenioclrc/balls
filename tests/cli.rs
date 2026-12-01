@@ -3,6 +3,9 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+mod support;
 
 struct TempDir(PathBuf);
 
@@ -633,4 +636,37 @@ fn semantic_errors_report_their_diagnostics() {
         assert!(output.stdout.is_empty(), "{source}: {output:?}");
         assert!(stderr.contains(fragment), "{source}: {stderr}");
     }
+}
+
+#[test]
+#[ignore = "known bug: unused values make the search factorial"]
+fn unused_inputs_compile_quickly() {
+    let inputs: Vec<_> = (1..=12).map(|i| format!("a{i}")).collect();
+    let source = format!("fn WIDE({}) {{}}", inputs.join(", "));
+    for args in [&[][..], &["--dijkstra"][..]] {
+        let output = support::run_balls(&source, args, Duration::from_secs(10))
+            .unwrap_or_else(|| panic!("{args:?}: no result within 10 s"));
+        assert_eq!(output.status.code(), Some(0), "{args:?}: {output:?}");
+        let huff = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(huff.matches("    pop").count(), 12, "{args:?}: {huff}");
+    }
+}
+
+#[test]
+#[ignore = "known bug: deep nesting overflows the stack"]
+fn deeply_nested_expression_reports_a_diagnostic() {
+    let depth = 3000;
+    let source = format!(
+        "fn F(a) -> (x) {{ x = {}a{} }}",
+        "iszero(".repeat(depth),
+        ")".repeat(depth)
+    );
+    let output =
+        support::run_balls(&source, &[], Duration::from_secs(30)).expect("no result within 30 s");
+    assert!(
+        matches!(output.status.code(), Some(0 | 1)),
+        "{:?}: {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
 }

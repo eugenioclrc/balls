@@ -310,3 +310,75 @@ fn guessooor_accepts_any_guess_factor() {
         );
     }
 }
+
+fn effect_order(source: &str) -> Vec<(&'static str, Vec<String>)> {
+    use balls::scheduling::astar::AStarScheduler;
+    use balls::scheduling::schedulers::{Dijkstra, Guessooor};
+    use balls::scheduling::Step;
+
+    let symbols = symbols_for(source).unwrap();
+    let (graph, sources, _) = gen_ir(function(&symbols, "MACRO"), &symbols);
+    let named = |steps: Vec<Step>| {
+        steps
+            .into_iter()
+            .filter_map(|step| match step {
+                Step::Comp(id, _) => match &sources[id] {
+                    ValueSource::Op(name) => Some(name.clone()),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect()
+    };
+    vec![
+        ("Dijkstra", named(Dijkstra.schedule(&graph, 1024).0)),
+        (
+            "Guessooor",
+            named(Guessooor::new(0.035).schedule(&graph, 1024).0),
+        ),
+    ]
+}
+
+#[test]
+fn state_writes_keep_their_order_around_jumps() {
+    for (source, first, second) in [
+        (
+            "fn MACRO(dest) { mstore(0, 1) jump(dest) }",
+            "mstore",
+            "jump",
+        ),
+        (
+            "fn MACRO(dest, c, v) { mstore(0, v) jumpi(dest, c) }",
+            "mstore",
+            "jumpi",
+        ),
+        (
+            "fn MACRO(dest, c) { jumpi(dest, c) mstore(0, 1) }",
+            "jumpi",
+            "mstore",
+        ),
+        (
+            "fn MACRO(dest, c) { mstore8(0, c) jump(dest) }",
+            "mstore8",
+            "jump",
+        ),
+        (
+            "fn MACRO(dest) { calldatacopy(0, 0, 32) jump(dest) }",
+            "calldatacopy",
+            "jump",
+        ),
+        (
+            "fn MACRO(dest, g, a) -> (s) { s = staticcall(g, a, 0, 0, 0, 32) jump(dest) }",
+            "staticcall",
+            "jump",
+        ),
+    ] {
+        for (scheduler, ops) in effect_order(source) {
+            let position = |op| ops.iter().position(|name| name == op).unwrap();
+            assert!(
+                position(first) < position(second),
+                "{scheduler}: {source}: {ops:?}"
+            );
+        }
+    }
+}

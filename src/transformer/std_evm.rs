@@ -118,7 +118,13 @@ pub fn get_standard_opcodes_and_deps() -> (Vec<&'static str>, Vec<Op>) {
         ////////////////////////////////////////////////////////////////,
         //                         KECCAK-256                         //,
         ////////////////////////////////////////////////////////////////,
-        Op::new("sha3", 2, true, vec!["MEMORY"], vec!["MEMSIZE"]),
+        Op::new(
+            "sha3",
+            2,
+            true,
+            vec!["MEMORY", "CONTROL_FLOW"],
+            vec!["MEMSIZE"],
+        ),
         ////////////////////////////////////////////////////////////////,
         //                  CALL CONTEXT INSPECTORS                   //,
         ////////////////////////////////////////////////////////////////,
@@ -129,14 +135,20 @@ pub fn get_standard_opcodes_and_deps() -> (Vec<&'static str>, Vec<Op>) {
         Op::pure("callvalue", 0, true),
         Op::pure("calldataload", 1, true),
         Op::pure("calldatasize", 0, true),
-        Op::new("calldatacopy", 3, false, vec![], vec!["MEMORY", "MEMSIZE"]),
+        Op::new(
+            "calldatacopy",
+            3,
+            false,
+            vec!["CONTROL_FLOW"],
+            vec!["MEMORY", "MEMSIZE"],
+        ),
         Op::pure("gasprice", 0, true),
         Op::new("returndatasize", 0, true, vec!["RETURNDATA"], vec![]),
         Op::new(
             "returndatacopy",
             3,
             false,
-            vec!["RETURNDATA"],
+            vec!["RETURNDATA", "CONTROL_FLOW"],
             vec!["MEMORY", "MEMSIZE"],
         ),
         Op::pure("blockhash", 1, true),
@@ -155,13 +167,19 @@ pub fn get_standard_opcodes_and_deps() -> (Vec<&'static str>, Vec<Op>) {
         //                        CODE GETTERS                        //,
         ////////////////////////////////////////////////////////////////,
         Op::pure("codesize", 0, true),
-        Op::new("codecopy", 3, false, vec![], vec!["MEMORY", "MEMSIZE"]),
+        Op::new(
+            "codecopy",
+            3,
+            false,
+            vec!["CONTROL_FLOW"],
+            vec!["MEMORY", "MEMSIZE"],
+        ),
         Op::new("extcodesize", 1, true, vec!["CODE"], vec![]),
         Op::new(
             "extcodecopy",
             4,
             false,
-            vec!["CODE"],
+            vec!["CODE", "CONTROL_FLOW"],
             vec!["MEMORY", "MEMSIZE"],
         ),
         Op::new("extcodehash", 1, true, vec!["CODE"], vec![]),
@@ -169,10 +187,34 @@ pub fn get_standard_opcodes_and_deps() -> (Vec<&'static str>, Vec<Op>) {
         //                           MEMORY                           //,
         ////////////////////////////////////////////////////////////////,
         Op::new("msize", 0, true, vec!["MEMSIZE"], vec![]),
-        Op::new("mload", 1, true, vec!["MEMORY"], vec!["MEMSIZE"]),
-        Op::new("mstore", 2, false, vec![], vec!["MEMORY", "MEMSIZE"]),
-        Op::new("mstore8", 2, false, vec![], vec!["MEMORY", "MEMSIZE"]),
-        Op::new("mcopy", 3, false, vec![], vec!["MEMORY", "MEMSIZE"]),
+        Op::new(
+            "mload",
+            1,
+            true,
+            vec!["MEMORY", "CONTROL_FLOW"],
+            vec!["MEMSIZE"],
+        ),
+        Op::new(
+            "mstore",
+            2,
+            false,
+            vec!["CONTROL_FLOW"],
+            vec!["MEMORY", "MEMSIZE"],
+        ),
+        Op::new(
+            "mstore8",
+            2,
+            false,
+            vec!["CONTROL_FLOW"],
+            vec!["MEMORY", "MEMSIZE"],
+        ),
+        Op::new(
+            "mcopy",
+            3,
+            false,
+            vec!["CONTROL_FLOW"],
+            vec!["MEMORY", "MEMSIZE"],
+        ),
         ////////////////////////////////////////////////////////////////,
         //                     PERSISTENT STORAGE                     //,
         ////////////////////////////////////////////////////////////////,
@@ -278,7 +320,7 @@ pub fn get_standard_opcodes_and_deps() -> (Vec<&'static str>, Vec<Op>) {
             "staticcall",
             6,
             true,
-            vec!["CODE", "BALANCES", "STORAGE", "TRANSIENT"],
+            vec!["CODE", "BALANCES", "STORAGE", "TRANSIENT", "CONTROL_FLOW"],
             vec!["MEMORY", "MEMSIZE", "RETURNDATA"],
         ),
         Op::new(
@@ -350,6 +392,20 @@ pub fn get_standard_opcodes_and_deps() -> (Vec<&'static str>, Vec<Op>) {
 #[cfg(test)]
 mod tests {
     use super::get_standard_opcodes_and_deps;
+
+    #[test]
+    fn every_state_write_is_ordered_against_control_flow() {
+        let (_, ops) = get_standard_opcodes_and_deps();
+        for op in ops.iter().filter(|op| !op.writes.is_empty()) {
+            let flow = "CONTROL_FLOW".to_string();
+            assert!(
+                op.reads.contains(&flow) || op.writes.contains(&flow),
+                "{} writes {:?} without ordering against CONTROL_FLOW",
+                op.ident,
+                op.writes
+            );
+        }
+    }
 
     #[test]
     fn every_op_dependency_is_declared() {
