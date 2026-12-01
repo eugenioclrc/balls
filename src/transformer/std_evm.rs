@@ -334,7 +334,7 @@ pub fn get_standard_opcodes_and_deps() -> (Vec<&'static str>, Vec<Op>) {
                 read
             );
         }
-        for w in &op.reads {
+        for w in &op.writes {
             assert!(
                 dependencies.iter().any(|dep| *dep == w),
                 "{} has invalid write dependency {}",
@@ -345,4 +345,19 @@ pub fn get_standard_opcodes_and_deps() -> (Vec<&'static str>, Vec<Op>) {
     }
 
     (dependencies, ops)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::get_standard_opcodes_and_deps;
+
+    #[test]
+    fn every_op_dependency_is_declared() {
+        let (dependencies, ops) = get_standard_opcodes_and_deps();
+        for op in &ops {
+            for dep in op.reads.iter().chain(&op.writes) {
+                assert!(dependencies.contains(&dep.as_str()), "{}: {dep}", op.ident);
+            }
+        }
+    }
 }

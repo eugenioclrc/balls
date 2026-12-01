@@ -1,3 +1,5 @@
+extern _REQUIRE_NOT() stack(1, 0) reads(CONTROL_FLOW)
+
 fn BALANCE_OF<z0>(error) -> () {
     _REQUIRE_NOT(error)
     owner = calldataload(0x04)

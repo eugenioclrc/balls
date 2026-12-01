@@ -563,3 +563,74 @@ fn output_path_replaces_only_the_first_marked_region() {
     );
     assert!(!written.contains("old"), "{written}");
 }
+
+#[test]
+fn every_example_compiles() {
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
+    let mut sources: Vec<_> = fs::read_dir(examples)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "balls"))
+        .collect();
+    sources.sort();
+    assert!(!sources.is_empty());
+    for source in sources {
+        let output = compile(&source, &[]);
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{}: {output:?}",
+            source.display()
+        );
+        assert!(
+            output.stdout.starts_with(b"#define macro"),
+            "{}: {output:?}",
+            source.display()
+        );
+    }
+}
+
+#[test]
+fn semantic_errors_report_their_diagnostics() {
+    for (source, fragment) in [
+        ("fn A() {} fn A() {}", "Duplicate top-level identifier 'A'"),
+        (
+            "extern M() stack(0, 2)",
+            "External macro 'M' declares 2 outputs",
+        ),
+        (
+            "fn A(a, a) {}",
+            "Duplicate function argument identifier 'a'",
+        ),
+        (
+            "fn A<z>() { z = 1 }",
+            "Cannot assign to an immutable identifier",
+        ),
+        ("const C fn A() { C() }", "'C' cannot be called"),
+        (
+            "fn A() { mstore(1) }",
+            "'mstore' expects 2 stack arguments, got 1",
+        ),
+        (
+            "fn A() -> (x) { x = mstore(0, 1) }",
+            "The opcode 'mstore' does not return a value",
+        ),
+        (
+            "extern M() stack(0, 0) reads(MEMORY) writes(MEMORY)",
+            "Duplicate reads-writes identifier 'MEMORY'",
+        ),
+        (
+            "extern M() stack(0, 0) reads(NOPE)",
+            "Undeclared dependency 'NOPE'",
+        ),
+        ("fn A() { nope() }", "Undeclared callable 'nope'"),
+        ("// ñandú 😀\nfn A() -> (b) {}", ":2:12"),
+        ("fn A( {}", "Unclosed delimiter"),
+    ] {
+        let output = compile_source(source, &[]);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{source}: {output:?}");
+        assert!(output.stdout.is_empty(), "{source}: {output:?}");
+        assert!(stderr.contains(fragment), "{source}: {stderr}");
+    }
+}
