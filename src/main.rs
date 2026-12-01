@@ -66,10 +66,13 @@ fn splice_into_huff(path: &str, content_to_inject: String) -> Result<(), String>
         .find(BALLS_INSERT_START)
         .ok_or(format!("Could not find \"{}\"", BALLS_INSERT_START))?
         + BALLS_INSERT_START.len();
-    let end_index = content[start_index..]
+    // The start marker ends with the newline that the end marker starts with, so an empty region
+    // shares one newline between them.
+    let search_from = start_index - 1;
+    let end_index = content[search_from..]
         .find(BALLS_INSERT_END)
         .ok_or(format!("Could not find \"{}\"", BALLS_INSERT_END))?
-        + start_index;
+        + search_from;
 
     let new_content = format!(
         "{}{}{}",

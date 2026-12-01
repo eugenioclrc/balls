@@ -670,3 +670,18 @@ fn deeply_nested_expression_reports_a_diagnostic() {
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+#[test]
+fn output_path_fills_an_empty_marked_region() {
+    let (output, written) =
+        compile_into("head\n// balls-insert-start\n// balls-insert-end\ntail\n");
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert!(
+        written.starts_with("head\n// balls-insert-start\n#define macro F()"),
+        "{written}"
+    );
+    assert!(
+        written.ends_with("}\n// balls-insert-end\ntail\n"),
+        "{written}"
+    );
+}
