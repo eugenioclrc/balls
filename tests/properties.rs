@@ -220,50 +220,56 @@ fn cli_never_panics_on_token_soup() {
         .unwrap();
 }
 
-const BODY_FRAGMENTS: [&str; 26] = [
+const TARGETS: [&str; 9] = ["", "x", "y", "w", "_", "q", "C", "add", "M"];
+const CALLEES: [&str; 17] = [
+    "add", "sub", "iszero", "sload", "mstore", "jump", "M<q>", "M<0x1>", "M", "A", "B<q>", "B",
+    "__ERROR", "caller", "msize", "C", "nope",
+];
+const ATOMS: [&str; 11] = [
     "x",
     "y",
-    "z",
+    "w",
     "_",
-    "=",
-    "(",
-    ")",
-    ",",
-    "add(",
-    "sub(",
-    "sload(",
-    "mstore(",
-    "jump(",
-    "M<q>(",
-    "M<0x1>(",
-    "M(",
-    "C",
     "q",
+    "C",
     "0x1",
     "caller()",
-    "__ERROR(",
     "__ERROR(Boom)",
-    "A(",
-    "B<q>(",
-    "iszero(",
-    "msize()",
+    "M<q>(x)",
+    "add(x, y)",
 ];
 
-/// Wraps the soup in valid declarations, so most cases reach validation, IR generation and the
-/// schedulers instead of stopping at the parser.
+fn statement_strategy() -> impl Strategy<Value = String> {
+    (
+        prop::sample::select(&TARGETS[..]),
+        prop::sample::select(&CALLEES[..]),
+        prop::collection::vec(prop::sample::select(&ATOMS[..]), 0..4),
+    )
+        .prop_map(|(target, callee, args)| {
+            let call = format!("{callee}({})", args.join(", "));
+            if target.is_empty() {
+                call
+            } else {
+                format!("{target} = {call}")
+            }
+        })
+}
+
+/// Well-formed statements with random names and arities, so most cases reach validation, IR
+/// generation and the schedulers instead of stopping at the parser.
 #[test]
 fn cli_never_panics_on_function_soup() {
-    let names = prop::sample::subsequence(vec!["x", "y", "_"], 0..=3);
-    let body = prop::collection::vec(prop::sample::select(&BODY_FRAGMENTS[..]), 0..24);
+    let names = prop::sample::subsequence(vec!["x", "y", "w", "_"], 0..=4);
+    let body = prop::collection::vec(statement_strategy(), 0..6);
     let strategy = (names.clone(), names, body, any::<bool>());
     runner(256)
         .run(&strategy, |(inputs, outputs, body, dijkstra)| {
             let source = format!(
                 "extern M(z) stack(1, 1) reads(MEMORY)\nconst C\n\
-                 fn B<q>(x) -> (x) {{}}\nfn A<q>({}) -> ({}) {{ {} }}\n",
+                 fn B<q>(x) -> (x) {{}}\nfn A<q>({}) -> ({}) {{\n    {}\n}}\n",
                 inputs.join(", "),
                 outputs.join(", "),
-                body.join(" ")
+                body.join("\n    ")
             );
             let mut args = vec!["--max-stack-depth", "6"];
             if dijkstra {
