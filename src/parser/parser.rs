@@ -110,8 +110,13 @@ fn number() -> impl Parser<Token, BigUint, Error = Simple<Token>> {
 }
 
 fn macro_arg() -> impl Parser<Token, MacroArg, Error = Simple<Token>> {
-    ident()
-        .map(MacroArg::ArgRef)
+    let signature = select! { Token::Quoted(text) => text }.or(ident());
+    let selector = just(Token::Ident("__FUNC_SIG".into()))
+        .ignore_then(signature.delimited_by(just(Token::OpenRound), just(Token::CloseRound)))
+        .map(|signature| MacroArg::HuffValue(format!("__FUNC_SIG({signature})")));
+
+    selector
+        .or(ident().map(MacroArg::ArgRef))
         .or(number().map(MacroArg::Num))
 }
 

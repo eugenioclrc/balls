@@ -161,6 +161,55 @@ fn huff_for(symbols: &Symbols, name: &str) -> String {
 }
 
 #[test]
+fn macro_arguments_resolve_constants_and_forward_local_parameters() {
+    let symbols = symbols_for(
+        "extern REQUIRE(err) stack(1, 0)
+         fn CHECK(ok) { FORWARD<OVERFLOW_ERR>(ok) }
+         fn FORWARD<OVERFLOW_ERR>(ok) { REQUIRE<OVERFLOW_ERR>(ok) }
+         const OVERFLOW_ERR",
+    )
+    .unwrap();
+    assert!(huff_for(&symbols, "CHECK").contains("FORWARD(OVERFLOW_ERR)"));
+    assert!(huff_for(&symbols, "FORWARD").contains("REQUIRE(<OVERFLOW_ERR>)"));
+
+    for name in ["ok", "UNKNOWN", "add"] {
+        let source =
+            format!("extern REQUIRE(err) stack(1, 0) fn BAD(ok) {{ REQUIRE<{name}>(ok) }}");
+        assert!(matches!(
+            symbols_for(&source).unwrap_err().as_slice(),
+            [SemanticError::UndeclaredIdentifier(_, ident)] if ident.inner == name
+        ));
+    }
+}
+
+#[test]
+fn function_selectors_stay_inside_macro_calls() {
+    let symbols = symbols_for(
+        r#"extern REQUIRE(err) stack(1, 0)
+           fn CHECK(ok) {
+               REQUIRE<__FUNC_SIG("Overflow()")>(ok)
+               REQUIRE<__FUNC_SIG("Complex((uint256,address)[],bytes32)")>(ok)
+               REQUIRE<__FUNC_SIG(deposit)>(ok)
+           }"#,
+    )
+    .unwrap();
+    let huff = huff_for(&symbols, "CHECK");
+    for signature in [
+        r#""Overflow()""#,
+        r#""Complex((uint256,address)[],bytes32)""#,
+        "deposit",
+    ] {
+        assert!(
+            huff.contains(&format!("REQUIRE(__FUNC_SIG({signature}))")),
+            "{huff}"
+        );
+    }
+    assert!(!huff
+        .lines()
+        .any(|line| line.trim_start().starts_with("__FUNC_SIG(")));
+}
+
+#[test]
 fn diff_preserves_operand_order() {
     let source = "fn DELTA(a, b) -> (out) { out = diff(b, a) }";
     let generated = huff_for(&symbols_for(source).unwrap(), "DELTA");

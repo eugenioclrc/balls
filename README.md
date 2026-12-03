@@ -113,6 +113,10 @@ For a Huff Neo custom error, define `#define error PanicError(uint256)` in Huff.
 `__ERROR(PanicError)` on the stack, as in `REQUIRE_WITH(x, __ERROR(PanicError))`. The builtin
 pushes the selector in the high bytes of the word. [Compiler fixture](tests/fixtures/compiler_semantics.balls)
 
+For a macro declared as `extern REQUIRE(err) stack(1, 0)`, `REQUIRE<OVERFLOW_ERR>(ok)` passes
+a declared `const OVERFLOW_ERR` by name. You can also write `REQUIRE<__FUNC_SIG("Overflow()")>(ok)`.
+Both forms pass `ok` on the stack and the macro argument inline. Huff Neo resolves the constant or selector.
+
 ### Dependencies
 
 Two independent `sload` operations can trade places between the same writes to `STORAGE`.

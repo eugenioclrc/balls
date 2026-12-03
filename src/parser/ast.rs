@@ -7,20 +7,22 @@ use num_bigint::BigUint;
 pub enum MacroArg {
     ArgRef(String),
     Num(BigUint),
+    /// A Huff constant name or builtin call emitted inline.
+    HuffValue(String),
 }
 
 impl MacroArg {
     pub fn huff_repr(&self) -> String {
         match self {
-            Self::Num(num) => format!("0x{:x}", num),
             Self::ArgRef(ident) => format!("<{}>", ident),
+            _ => self.balls_repr(),
         }
     }
 
     pub fn balls_repr(&self) -> String {
         match self {
             Self::Num(num) => format!("0x{:x}", num),
-            Self::ArgRef(ident) => ident.to_string(),
+            Self::ArgRef(text) | Self::HuffValue(text) => text.clone(),
         }
     }
 }

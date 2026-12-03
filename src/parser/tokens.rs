@@ -14,6 +14,7 @@ pub enum Token {
     Writes,
     // ============ Atoms =============
     Ident(String),
+    Quoted(String),
     Number(BigUint),
     // =========== Symbols ============
     Arrow,

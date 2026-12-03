@@ -193,6 +193,27 @@ fn error_builtin_is_pushed_as_written() {
 }
 
 #[test]
+fn invalid_selector_arguments_report_a_diagnostic() {
+    for argument in [
+        "__FUNC_SIG()",
+        "__FUNC_SIG(0x01)",
+        r#"__FUNC_SIG("Overflow()", "Other()")"#,
+        r#"__FUNC_SIG("Overflow())"#,
+        "add(1, 2)",
+    ] {
+        let source =
+            format!("extern REQUIRE(err) stack(1, 0) fn CHECK(ok) {{ REQUIRE<{argument}>(ok) }}");
+        let output = compile_source(&source, &[]);
+        assert_eq!(output.status.code(), Some(1), "{argument}: {output:?}");
+        assert!(output.stdout.is_empty(), "{argument}: {output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("Error"),
+            "{argument}: {output:?}"
+        );
+    }
+}
+
+#[test]
 #[ignore = "requires Huff Neo (hnc)"]
 fn huff_neo_executes_generated_code() {
     let source =
@@ -218,21 +239,21 @@ fn huff_neo_executes_generated_code() {
         let report = String::from_utf8_lossy(&tested.stdout);
         let stderr = String::from_utf8_lossy(&tested.stderr);
         assert!(tested.status.success(), "{scheduler}: {report}\n{stderr}");
-        assert!(
-            report.contains("\"name\": \"TEST_READ_WORD\""),
-            "{scheduler}: {report}"
-        );
-        assert!(
-            report.contains("\"name\": \"TEST_DELTA\""),
-            "{scheduler}: {report}"
-        );
-        assert!(
-            report.contains("\"name\": \"TEST_PANIC_SELECTOR\""),
-            "{scheduler}: {report}"
-        );
+        let expected = [
+            "TEST_READ_WORD",
+            "TEST_DELTA",
+            "TEST_PANIC_SELECTOR",
+            "TEST_ERROR_SELECTORS",
+        ];
+        for name in expected {
+            assert!(
+                report.contains(&format!("\"name\": \"{name}\"")),
+                "{scheduler}: {report}"
+            );
+        }
         assert_eq!(
             report.matches("\"passed\": true").count(),
-            3,
+            expected.len(),
             "{scheduler}: {report}"
         );
     }

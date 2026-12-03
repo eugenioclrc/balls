@@ -81,7 +81,13 @@ pub fn lexer() -> impl Parser<char, Vec<Spanned<Token>>, Error = Simple<char>> {
         .padded()
         .labelled("comment");
 
-    let token = symbols().or(number()).or(ident());
+    let quoted = just('"')
+        .chain(none_of("\"\r\n").repeated())
+        .chain(just('"'))
+        .collect()
+        .map(Token::Quoted);
+
+    let token = symbols().or(number()).or(ident()).or(quoted);
 
     comment
         .clone()

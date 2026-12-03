@@ -113,6 +113,19 @@ impl SemanticContext {
         None
     }
 
+    fn macro_invoke(&self, name: &str, args: &[Spanned<MacroArg>]) -> ValueSource {
+        let args = args
+            .iter()
+            .map(|arg| match &arg.inner {
+                MacroArg::ArgRef(ident) if !self.top_level_macro_args.contains(ident) => {
+                    MacroArg::HuffValue(ident.clone())
+                }
+                arg => arg.clone(),
+            })
+            .collect();
+        ValueSource::MacroInvoke(name.into(), args)
+    }
+
     pub fn get_last_write(&self, ident: &String) -> Option<CompNodeId> {
         let last = self.last_write.get(ident)?;
         Some(*last)
@@ -197,7 +210,7 @@ fn graph_expr(ctx: &mut SemanticContext, symbols: &Symbols, expr: &Expr) -> Comp
                     outputs,
                     ..
                 }) => (
-                    ValueSource::MacroInvoke(ident.clone(), unspan(&macro_args.inner)),
+                    ctx.macro_invoke(ident, &macro_args.inner),
                     unspan(reads),
                     unspan(writes),
                     outputs.len() == 1,
@@ -209,7 +222,7 @@ fn graph_expr(ctx: &mut SemanticContext, symbols: &Symbols, expr: &Expr) -> Comp
                     stack_out,
                     ..
                 }) => (
-                    ValueSource::MacroInvoke(ident.clone(), unspan(&macro_args.inner)),
+                    ctx.macro_invoke(ident, &macro_args.inner),
                     unspan(reads),
                     unspan(writes),
                     *stack_out == 1,

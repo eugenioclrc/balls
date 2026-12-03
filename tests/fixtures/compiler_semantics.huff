@@ -1,4 +1,5 @@
 #define error PanicError(uint256)
+#define constant OVERFLOW_ERR = __FUNC_SIG("Overflow()")
 
 #define macro MAIN() = takes(0) returns(0) {
     stop
@@ -28,5 +29,14 @@
     0x00 0x00 revert
 
     match_panic_selector:
+    stop
+}
+
+#define test TEST_ERROR_SELECTORS() = takes(0) returns(0) {
+    ERROR_SELECTORS()
+    0x35278d12 eq swap1 0x35278d12 eq and match_selectors jumpi
+    0x00 0x00 revert
+
+    match_selectors:
     stop
 }

@@ -18,3 +18,14 @@ fn DELTA(a, b) -> (out) {
 fn PANIC_SELECTOR() -> (out) {
     out = __ERROR(PanicError)
 }
+
+const OVERFLOW_ERR
+
+fn SELECTOR<err>() -> (out) {
+    out = err
+}
+
+fn ERROR_SELECTORS() -> (from_const, from_sig) {
+    from_const = SELECTOR<OVERFLOW_ERR>()
+    from_sig = SELECTOR<__FUNC_SIG("Overflow()")>()
+}

@@ -145,6 +145,12 @@ fn validate_expression(
     expecting_output: bool,
     errors: &mut Vec<SemanticError>,
 ) {
+    let is_macro_arg_or_const = |name: &str| {
+        func.macro_args.iter().any(|arg| arg.inner == name)
+            || top_level_symbols
+                .get(name)
+                .is_some_and(|symbol| matches!(symbol.inner, Symbol::Const))
+    };
     match &expr.inner {
         Expr::Call {
             ident,
@@ -298,19 +304,12 @@ fn validate_expression(
                 ));
             }
             for macro_arg in &macro_args.inner {
-                match &macro_arg.inner {
-                    MacroArg::Num(_) => {}
-                    MacroArg::ArgRef(ident) => {
-                        if !func
-                            .macro_args
-                            .iter()
-                            .any(|macro_arg| &macro_arg.inner == ident)
-                        {
-                            errors.push(SemanticError::UndeclaredIdentifier(
-                                "local macro arg, constant".into(),
-                                Spanned::new(ident.clone(), macro_arg.span.clone()),
-                            ));
-                        }
+                if let MacroArg::ArgRef(ident) = &macro_arg.inner {
+                    if !is_macro_arg_or_const(ident) {
+                        errors.push(SemanticError::UndeclaredIdentifier(
+                            "local macro arg, constant".into(),
+                            Spanned::new(ident.clone(), macro_arg.span.clone()),
+                        ));
                     }
                 }
             }
@@ -326,19 +325,7 @@ fn validate_expression(
             }
         }
         Expr::Var(ident) => {
-            if !func
-                .macro_args
-                .iter()
-                .any(|macro_arg| macro_arg.inner == *ident)
-                && !local_symbols.contains(ident)
-                && !matches!(
-                    top_level_symbols.get(ident),
-                    Some(Spanned {
-                        inner: Symbol::Const,
-                        ..
-                    })
-                )
-            {
+            if !local_symbols.contains(ident) && !is_macro_arg_or_const(ident) {
                 errors.push(SemanticError::UndeclaredIdentifier(
                     "local variable, top-level constant".into(),
                     Spanned::new(ident.clone(), expr.span.clone()),
