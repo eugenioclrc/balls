@@ -46,7 +46,7 @@
     loop_start:                // [end_ptr, cd_ptr, leaf]
         MERKLE_VERIFY_BODY()   // [end_ptr, cd_ptr', leaf']
         dup3 dup3              // [end_ptr, cd_ptr, leaf, cd_ptr, end_ptr]
-        gt                     // [end_ptr, cd_ptr, leaf, end_ptr > cd_ptr]
+        lt                     // [end_ptr, cd_ptr, leaf, cd_ptr < end_ptr]
         loop_start jumpi       // [end_ptr, cd_ptr, leaf]
     loop_end:                  // [end_ptr, cd_ptr, leaf]
 }

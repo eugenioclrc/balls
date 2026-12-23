@@ -280,6 +280,41 @@ fn huff_neo_executes_generated_code() {
 }
 
 #[test]
+#[ignore = "requires Huff Neo (hnc)"]
+fn huff_neo_executes_merkle_template() {
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
+    let template = fs::read_to_string(examples.join("merkle.huff")).unwrap();
+
+    for (scheduler, args) in [("default", &[][..]), ("Dijkstra", &["--dijkstra"][..])] {
+        let dir = TempDir::new();
+        let path = dir.0.join("merkle.huff");
+        fs::write(
+            &path,
+            format!("{template}\n{}", include_str!("fixtures/merkle.huff")),
+        )
+        .unwrap();
+        let args = [args, &["--output-path", path.to_str().unwrap()]].concat();
+        let compiled = compile(examples.join("merkle.balls"), &args);
+        assert!(compiled.status.success(), "{scheduler}: {compiled:?}");
+
+        let tested = Command::new("hnc")
+            .current_dir(&dir.0)
+            .arg(&path)
+            .args(["test", "--no-proxy", "--format", "json"])
+            .output()
+            .expect("failed to run Huff Neo (hnc)");
+        let report = String::from_utf8_lossy(&tested.stdout);
+        let stderr = String::from_utf8_lossy(&tested.stderr);
+        assert!(tested.status.success(), "{scheduler}: {report}\n{stderr}");
+        assert_eq!(
+            report.matches("\"passed\": true").count(),
+            5,
+            "{scheduler}: {report}"
+        );
+    }
+}
+
+#[test]
 fn prove_swaps_reports_outcome_without_polluting_huff() {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/min_swaps.balls");
     let output = compile(&source, &["--prove-swaps", "--max-stack-depth", "5"]);
