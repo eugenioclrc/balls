@@ -11,12 +11,12 @@
     0x5                         // [leaf, start_offset, start_offset, length, 0x5]
     shl                         // [leaf, start_offset, start_offset, shl(0x5, length)]
     add                         // [leaf, start_offset, end_offset]
-    // returns:                    [leaf, start_offset, end_offset]
+    swap2                       // [end_offset, start_offset, leaf]
+    // returns:                    [end_offset, start_offset, leaf]
 }
 
 #define macro MERKLE_VERIFY_BODY() = takes(3) returns(3) {
-    // takes:                      [leaf, cd_ptr, end_ptr]
-    swap2                       // [end_ptr, cd_ptr, leaf]
+    // takes:                      [end_ptr, cd_ptr, leaf]
     dup2                        // [end_ptr, cd_ptr, leaf, cd_ptr]
     calldataload                // [end_ptr, cd_ptr, leaf, interm_node]
     dup1                        // [end_ptr, cd_ptr, leaf, interm_node, interm_node]
@@ -35,8 +35,7 @@
     msize                       // [end_ptr, cd_ptr', msize()]
     0x0                         // [end_ptr, cd_ptr', msize(), 0x0]
     sha3                        // [end_ptr, cd_ptr', leaf']
-    swap2                       // [leaf', cd_ptr', end_ptr]
-    // returns:                    [leaf', cd_ptr', end_ptr]
+    // returns:                    [end_ptr, cd_ptr', leaf']
 }
 // balls-insert-end
 
