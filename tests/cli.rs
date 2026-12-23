@@ -68,6 +68,26 @@ fn stdout_contains_only_huff() {
 }
 
 #[test]
+fn readme_examples_match_compiler_output() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let readme = fs::read_to_string(root.join("README.md")).unwrap();
+    for name in ["just_dup", "transfer_ma"] {
+        let path = root.join(format!("examples/{name}.balls"));
+        let source = fs::read_to_string(&path).unwrap();
+        let output = compile(&path, &[]);
+        assert!(output.status.success(), "{output:?}");
+        let huff = String::from_utf8(output.stdout).unwrap();
+        for (language, code) in [("text", source), ("huff", huff)] {
+            let block = format!("```{language}\n{}\n```", code.trim());
+            assert!(
+                readme.contains(&block),
+                "README.md is out of date for {name}. Expected this block:\n{block}"
+            );
+        }
+    }
+}
+
+#[test]
 fn syntax_diagnostics_go_to_stderr() {
     let output = compile_source("fn BAD() { = }", &[]);
     assert!(!output.status.success(), "{output:?}");

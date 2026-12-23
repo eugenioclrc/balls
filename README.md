@@ -5,7 +5,7 @@ You write EVM operations using named values. BALLS chooses their evaluation orde
 `DUP`, `SWAP` and `POP` instructions to put the operands in place. Each function becomes a Huff
 macro with a comment showing the stack after each instruction.
 
-[Quick start](#quick-start) · [Schedulers](#choosing-a-scheduler) · [Benchmark](#benchmark-against-philogys-balls) · [SWAP proofs](#proving-the-minimum-number-of-swaps) · [Examples](examples/)
+[Quick start](#quick-start) · [When to use it](#when-to-use-balls) · [Schedulers](#choosing-a-scheduler) · [Benchmark](#benchmark-against-philogys-balls) · [SWAP proofs](#proving-the-minimum-number-of-swaps) · [Examples](examples/)
 
 This one-line macro asks for a second copy of `b`. [BALLS source](examples/just_dup.balls)
 
@@ -25,9 +25,82 @@ BALLS emits two instructions. Read each stack comment with the top on the right.
 }
 ```
 
+A larger macro shows what you stop tracking by hand. This ERC-20 transfer names every value and
+never mentions the stack. [BALLS source](examples/transfer_ma.balls)
+
+```text
+// EXTERNAL
+extern _REQUIRE_NOT() stack(1, 0) reads(CONTROL_FLOW)
+
+// Define actual code
+fn TRANSFER<z0>(error) -> () {
+    // Define some variables
+    to = calldataload(0x04)
+    amount = calldataload(0x24)
+
+    // Get from balance.
+    from_bal = sload(caller())
+
+    // Check from balance and error.
+    insufficient_bal = gt(amount, from_bal)
+    error' = or(insufficient_bal, error)
+    _REQUIRE_NOT(error')
+
+    // Update from balance.
+    new_from_bal = sub(from_bal, amount)
+    sstore(caller(), new_from_bal)
+
+    // Update to balance.
+    to_bal = sload(to)
+    new_to_bal = add(to_bal, amount)
+    sstore(to, new_to_bal)
+
+    // Return success (1).
+    mstore(z0, 1)
+    return(z0, msize())
+}
+```
+
+BALLS schedules it with one `swap1`. It evaluates `gt(amount, from_bal)` as `lt` because the
+operands are already in that order. It also moves `_REQUIRE_NOT` after the storage writes, which is
+safe when that macro reverts on failure.
+
+```huff
+#define macro TRANSFER(z0) = takes(1) returns(0) {
+    // takes:                      [error]
+    0x24                        // [error, 0x24]
+    calldataload                // [error, amount]
+    caller                      // [error, amount, caller()]
+    sload                       // [error, amount, from_bal]
+    0x4                         // [error, amount, from_bal, 0x4]
+    calldataload                // [error, amount, from_bal, to]
+    dup1                        // [error, amount, from_bal, to, to]
+    dup4                        // [error, amount, from_bal, to, to, amount]
+    dup4                        // [error, amount, from_bal, to, to, amount, from_bal]
+    sub                         // [error, amount, from_bal, to, to, new_from_bal]
+    caller                      // [error, amount, from_bal, to, to, new_from_bal, caller()]
+    sstore                      // [error, amount, from_bal, to, to]
+    sload                       // [error, amount, from_bal, to, to_bal]
+    dup4                        // [error, amount, from_bal, to, to_bal, amount]
+    add                         // [error, amount, from_bal, to, new_to_bal]
+    swap1                       // [error, amount, from_bal, new_to_bal, to]
+    sstore                      // [error, amount, from_bal]
+    lt                          // [error, insufficient_bal]
+    or                          // [error']
+    _REQUIRE_NOT()              // []
+    0x1                         // [0x1]
+    <z0>                        // [0x1, z0]
+    mstore                      // []
+    msize                       // [msize()]
+    <z0>                        // [msize(), z0]
+    return                      // []
+    // returns:                    []
+}
+```
+
 ## Quick start
 
-With Rust and Cargo installed, build the CLI from this fork and compile the example above.
+With Rust and Cargo installed, build the CLI from this fork and compile the first example.
 
 ```sh
 git clone https://github.com/eugenioclrc/balls.git
@@ -36,16 +109,27 @@ cargo install --locked --path .
 balls examples/just_dup.balls
 ```
 
-Huff goes to stdout and diagnostics go to stderr. For a larger example, compile the ERC-20
-transfer macro into a file. Its Dijkstra schedule uses one `swap1` to put the recipient's
-storage slot on top for `sstore`.
+Huff goes to stdout and diagnostics go to stderr, so you can redirect the transfer macro into a file.
 
 ```sh
-balls --dijkstra examples/transfer_ma.balls > transfer.huff
+balls examples/transfer_ma.balls > transfer.huff
 ```
 
 To update an existing Huff template in place, pass `--output-path FILE`. BALLS replaces the
 region between `// balls-insert-start` and `// balls-insert-end`. [Merkle template](examples/merkle.huff)
+
+## When to use BALLS
+
+BALLS fits straight-line Huff macros that juggle several values, such as a transfer or a permit.
+Pick something else in these cases.
+
+- **Loops and branches.** The language has no `if`, loops or jump labels. Write the control flow in
+  Huff and call BALLS macros from it, as the [Merkle template](examples/merkle.huff) does.
+- **Very short macros.** When you can see the stack order at a glance, plain Huff is simpler.
+- **Lowest gas at any cost.** The schedulers minimize `SWAP` instructions and do not count `DUP`,
+  `POP` or the gas of other opcodes. Measure the result if gas is the goal.
+- **Whole contracts.** Solidity and Yul handle control flow and stack layout for you. BALLS only
+  emits macros, and you still need a Huff compiler to get bytecode.
 
 ## Choosing a scheduler
 
@@ -251,5 +335,14 @@ cargo clippy --workspace --lib --examples --tests --benches --all-features
 With Huff Neo's `hnc` on `PATH`, run `cargo test --locked --test cli huff_neo_executes -- --ignored`
 to execute generated Huff and proof witnesses. With the SAT tools installed, run
 `cargo test --locked --test exact_sat -- --ignored` to check the certificates.
+
+The CLI in `src/main.rs` runs a program through these modules in order. `src/proof.rs` handles proof bundles.
+
+| Path | Role |
+|---|---|
+| `src/parser/` | Turns source text into tokens and a syntax tree, and prints diagnostics |
+| `src/transformer/` | Validates the program, defines the built-in opcodes and builds the dependency graph |
+| `src/scheduling/` | Searches backward from the final stack for `DUP`, `SWAP` and `POP` steps. `exact.rs` and `exact/` hold the SWAP proofs |
+| `src/huff_formatter.rs` | Prints the steps as Huff with stack comments |
 
 BALLS was originally written by Philippe Dumonet (Philogy). [Original project](https://github.com/Philogy/balls) · [MIT license](LICENSE)

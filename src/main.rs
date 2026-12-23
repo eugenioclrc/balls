@@ -27,7 +27,11 @@ struct Cli {
     #[clap(default_value = "ma.balls")]
     file_path: String,
 
-    #[clap(short, long)]
+    #[clap(
+        short,
+        long,
+        help = "Search for the fewest SWAPs with no time limit, instead of falling back to a heuristic"
+    )]
     dijkstra: bool,
 
     #[clap(short, long, default_value_t=DEFAULT_GUESSOR_FACTOR, help = "Heuristic weight of the default scheduler, used once its exact search runs out of budget")]
