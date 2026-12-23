@@ -27,7 +27,7 @@ fn PERMIT(error) {
     mstore(msize(), amount)
     mstore(msize(), nonce)
     mstore(msize(), deadline)
-    permit_hash = sha3(returndatasize(), msize())
+    permit_hash = sha3(0, msize())
 
     // Update allowance.
     allowance_slot = sha3(0x20, 0x40)
@@ -40,11 +40,11 @@ fn PERMIT(error) {
     message_hash = sha3(0x3f, 0x42)
 
     // Prepare ecrecover payload
-    mstore(returndatasize(), message_hash)
+    mstore(0, message_hash)
     calldatacopy(0x3f, 0xa3, 0x41)
 
     // Recover signer.
-    suc = staticcall(gas(), 0x1, returndatasize(), 0x80, 0x01, 0x20)
+    suc = staticcall(gas(), 0x1, 0, 0x80, 0x01, 0x20)
     // If successful reads the signer, if recovery failed will load the hash (passing check would
     // require full collision between message_hash and the zero padded from address).
     signer = mload(suc)

@@ -10,6 +10,6 @@ fn MERKLE_VERIFY_BODY(end_ptr, cd_ptr, leaf) -> (end_ptr, cd_ptr', leaf') {
     scratch = shl(5, lt(interm_node, leaf))
     mstore(scratch, leaf)
     mstore(xor(scratch, 0x20), interm_node)
-    leaf' = sha3(returndatasize(), msize())
+    leaf' = sha3(0, msize())
     cd_ptr' = add(0x20, cd_ptr)
 }
