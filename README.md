@@ -33,7 +33,7 @@ never mentions the stack. [BALLS source](examples/transfer_ma.balls)
 extern _REQUIRE_NOT() stack(1, 0) reads(CONTROL_FLOW)
 
 // Define actual code
-fn TRANSFER<z0>(error) -> () {
+fn TRANSFER(error) -> () {
     // Define some variables
     to = calldataload(0x04)
     amount = calldataload(0x24)
@@ -56,8 +56,8 @@ fn TRANSFER<z0>(error) -> () {
     sstore(to, new_to_bal)
 
     // Return success (1).
-    mstore(z0, 1)
-    return(z0, msize())
+    mstore(0, 1)
+    return(0, msize())
 }
 ```
 
@@ -66,7 +66,7 @@ operands are already in that order. It also moves `_REQUIRE_NOT` after the stora
 safe when that macro reverts on failure.
 
 ```huff
-#define macro TRANSFER(z0) = takes(1) returns(0) {
+#define macro TRANSFER() = takes(1) returns(0) {
     // takes:                      [error]
     0x24                        // [error, 0x24]
     calldataload                // [error, amount]
@@ -89,10 +89,10 @@ safe when that macro reverts on failure.
     or                          // [error']
     _REQUIRE_NOT()              // []
     0x1                         // [0x1]
-    <z0>                        // [0x1, z0]
+    0x0                         // [0x1, 0x0]
     mstore                      // []
     msize                       // [msize()]
-    <z0>                        // [msize(), z0]
+    0x0                         // [msize(), 0x0]
     return                      // []
     // returns:                    []
 }
@@ -190,9 +190,14 @@ python3 scripts/benchmark.py
 
 ## Working with Huff
 
-In the transfer example, `TRANSFER<z0>(error)` takes `z0` as an inline Huff argument and
-`error` from the stack. The external Huff macro it calls declares its stack effect and which
-operations can move across the call. [Transfer source](examples/transfer_ma.balls)
+Arguments in `<>` are inline Huff macro arguments, and arguments in `()` come from the stack. The
+permit example calls `_LOAD_ADDRESS<0x10>()` with an inline offset. [Permit source](examples/permit_ma.balls)
+
+BALLS writes a literal `0` as `0x0`. Huff Neo assembles it as `PUSH0` by default, and as `PUSH1 0x00`
+when you target an EVM version before Shanghai, such as `hnc -e paris`.
+
+An external Huff macro declares its stack effect and which operations can move across the call.
+[Transfer source](examples/transfer_ma.balls)
 
 ```text
 extern _REQUIRE_NOT() stack(1, 0) reads(CONTROL_FLOW)

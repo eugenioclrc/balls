@@ -1,8 +1,8 @@
 extern _WOWIIEE(x, y, z) stack(3, 1) reads(CONTROL_FLOW) writes(STORAGE)
 
-fn FACTORY<z0>() -> (result) {
-    salt = calldataload(z0)
+fn FACTORY() -> (result) {
+    salt = calldataload(0)
     code_size = sub(calldatasize(), 0x20)
-    calldatacopy(z0, 0x20, code_size)
-    result = create2(callvalue(), z0, code_size, salt)
+    calldatacopy(0, 0x20, code_size)
+    result = create2(callvalue(), 0, code_size, salt)
 }

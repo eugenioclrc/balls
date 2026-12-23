@@ -2,7 +2,7 @@
 extern _REQUIRE_NOT() stack(1, 0) reads(CONTROL_FLOW)
 
 // Define actual code
-fn TRANSFER<z0>(error) -> () {
+fn TRANSFER(error) -> () {
     // Define some variables
     to = calldataload(0x04)
     amount = calldataload(0x24)
@@ -25,7 +25,7 @@ fn TRANSFER<z0>(error) -> () {
     sstore(to, new_to_bal)
 
     // Return success (1).
-    mstore(z0, 1)
-    return(z0, msize())
+    mstore(0, 1)
+    return(0, msize())
 }
 
