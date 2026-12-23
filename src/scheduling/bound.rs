@@ -95,7 +95,10 @@ impl BoundScratch {
 impl SwapBound {
     pub(crate) fn new(info: ScheduleInfo) -> Self {
         let n = info.nodes.len();
-        let position = |id: usize| info.target_input_stack.iter().position(|&i| i == id);
+        let mut position = vec![None; n];
+        for (index, &id) in info.target_input_stack.iter().enumerate() {
+            position[id] = Some(index);
+        }
         // `deps[z]`: nodes that can only be undone after `z`. Ids are not topologically sorted
         // for every graph a caller can build, so close the relation explicitly.
         let mut deps = Rows::new(n);
@@ -123,7 +126,7 @@ impl SwapBound {
         let mut unavoidable = Rows::new(n);
         for z in (0..n).filter(|&z| info.nodes[z].produces_value) {
             for x in (0..n).filter(|&x| x != z && info.nodes[x].produces_value) {
-                let (conflicts, is_forced) = match (position(z), position(x)) {
+                let (conflicts, is_forced) = match (position[z], position[x]) {
                     (Some(z_pos), Some(x_pos)) => (x_pos < z_pos, true),
                     (Some(_), None) => (false, false),
                     (None, x_pos) => (

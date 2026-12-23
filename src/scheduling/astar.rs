@@ -1,4 +1,4 @@
-use super::actions::get_actions;
+use super::actions::{get_actions, Action};
 use super::bound::{BoundScratch, Held, SwapBound};
 use crate::scheduling::ir::IRGraph;
 use crate::scheduling::{BackwardsMachine, ScheduleInfo, Step};
@@ -202,7 +202,9 @@ pub trait AStarScheduler: Sized + Sync + Send {
         self.search(graph, max_stack_depth)
     }
 
-    /// A* guided by [`Self::estimate_remaining_cost`], which may overestimate.
+    /// A* guided by [`Self::estimate_remaining_cost`], which may overestimate. It leaves out
+    /// [`Action::Settle`]: the estimate does not count unsettled inputs, so once every node is
+    /// unblocked nothing would steer the search through their orderings.
     fn search(
         mut self,
         graph: &IRGraph,
@@ -259,19 +261,23 @@ pub trait AStarScheduler: Sized + Sync + Send {
                 node.state
                     .swap_to_target(info, &mut final_swaps)
                     .map_err(|_| no_schedule())?;
+                // Only a start that is already at the end still has SWAPs to pay here.
+                let cost = node.cost + final_swaps.iter().map(Step::cost).sum::<u32>();
                 final_swaps.reverse();
                 all_steps.extend(final_swaps);
 
                 let explored_size = explored.len();
 
-                tracker.record_end(node.cost, est_capacity, explored_size);
+                tracker.record_end(cost, est_capacity, explored_size);
                 return Ok((all_steps, tracker));
             }
 
             tracker.total_expanded += 1;
             // 2b. Not at the end so we explore all possible neighbours.
             //
-            queue.extend(get_actions(info, &node.state).filter_map(|action| {
+            let actions = get_actions(info, &node.state)
+                .filter(|action| !matches!(action, Action::Settle(_)));
+            queue.extend(actions.filter_map(|action| {
                 let mut new_state = node.state.clone();
                 let mut steps = Vec::new();
                 let at_end = new_state.apply(info, action, &mut steps).ok()?;
@@ -738,7 +744,7 @@ mod tests {
     use super::*;
     use crate::scheduling::exact::verify_swap_witness;
     use crate::scheduling::ir::CompNode;
-    use crate::scheduling::schedulers::Dijkstra;
+    use crate::scheduling::schedulers::{Dijkstra, Guessooor};
     use crate::transformer::ir_gen::set_blocked_count;
 
     /// A small deterministic generator (xorshift64*), so failures name a reproducible seed.
@@ -899,6 +905,34 @@ mod tests {
             "{compared} states, {with_swaps} need SWAPs, bound covers {bound_sum} of {exact_sum}"
         );
         assert!(with_swaps > 0);
+    }
+
+    fn inputs_to_outputs(inputs: usize, output_ids: Vec<usize>) -> IRGraph {
+        let input_ids: Vec<_> = (0..inputs).rev().collect();
+        let mut nodes = vec![CompNode::lone(true); inputs];
+        set_blocked_count(&input_ids, &output_ids, &mut nodes);
+        IRGraph {
+            input_ids,
+            output_ids,
+            nodes,
+            variants: vec![None; inputs],
+        }
+    }
+
+    #[test]
+    fn heuristic_does_not_search_input_orderings() {
+        let graph = inputs_to_outputs(14, (0..7).rev().collect());
+        let (_, tracker) = Guessooor::new(0.035).search(&graph, 1024).unwrap();
+        let expanded = tracker.total_expanded;
+        assert!(expanded < 20_000, "{expanded} states expanded");
+    }
+
+    #[test]
+    fn heuristic_reports_the_swaps_of_a_finished_start() {
+        let graph = inputs_to_outputs(2, vec![1, 0]);
+        let (steps, tracker) = Dijkstra.search(&graph, 1024).unwrap();
+        assert_eq!(steps, [Step::Swap(1)]);
+        assert_eq!(tracker.final_cost, 1);
     }
 
     #[test]

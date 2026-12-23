@@ -488,22 +488,37 @@ fn sat_cli_exports_independently_verifiable_proofs() {
 }
 
 #[test]
-fn dijkstra_output_ignores_thread_count() {
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/permit_ma.balls");
-    let run = |threads: &str| {
-        let output = Command::new(env!("CARGO_BIN_EXE_balls"))
-            .env("RAYON_NUM_THREADS", threads)
-            .args(["--dijkstra", "--max-stack-depth", "10"])
-            .arg(&source)
-            .output()
-            .unwrap();
-        assert!(output.status.success(), "{output:?}");
-        output.stdout
-    };
-    let sequential = run("1");
-    // Each process also draws new ahash seeds, which decide the shard of every state.
-    assert_eq!(sequential, run("4"));
-    assert_eq!(sequential, run("4"));
+fn output_ignores_thread_count() {
+    // Both searches reach the parallel batches, and the second one falls back to the heuristic.
+    let cases = [
+        (
+            "fn F(a, b, c, d, e, f, g, h, i, j) -> (a, c, b) {}",
+            &["--dijkstra"][..],
+        ),
+        (
+            "fn F(a, b, c, d, e, f, g, h, i, j, k, l, m, n) -> (a, b, c, d, e, f, g) {}",
+            &[][..],
+        ),
+    ];
+    for (source, args) in cases {
+        let dir = TempDir::new();
+        let path = dir.0.join("source.balls");
+        fs::write(&path, source).unwrap();
+        let run = |threads: &str| {
+            let output = Command::new(env!("CARGO_BIN_EXE_balls"))
+                .env("RAYON_NUM_THREADS", threads)
+                .args(args)
+                .arg(&path)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            output.stdout
+        };
+        let sequential = run("1");
+        // Each process also draws new ahash seeds, which decide the shard of every state.
+        assert_eq!(sequential, run("4"));
+        assert_eq!(sequential, run("4"));
+    }
 }
 
 #[test]

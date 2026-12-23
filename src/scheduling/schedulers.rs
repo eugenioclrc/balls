@@ -34,8 +34,9 @@ impl Guessooor {
     }
 }
 
-/// Expansions the exact search may take before [`Guessooor`] falls back to its heuristic.
-const EXACT_BUDGET: usize = 10_000;
+/// Expansions the exact search may take before [`Guessooor`] falls back to its heuristic. That is
+/// about 0.1 s, while the heuristic can take seconds on macros this search solves within it.
+const EXACT_BUDGET: usize = 100_000;
 
 impl AStarScheduler for Guessooor {
     /// Returns an optimal schedule when the exact search finds one quickly.

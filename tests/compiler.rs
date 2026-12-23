@@ -314,11 +314,21 @@ fn dijkstra_finds_minimum_swaps_for_permit() {
         .filter(|step| matches!(step, Step::Swap(_)))
         .count();
     assert_eq!(swaps, 2);
-    // Depth 10 reaches the parallel batches, so this checks the stitched path is a legal schedule.
     assert_eq!(
         balls::scheduling::exact::verify_swap_witness(&graph, 10, &steps),
         Ok(2)
     );
+}
+
+#[test]
+fn parallel_batches_stitch_a_legal_schedule() {
+    use balls::scheduling::exact::verify_swap_witness;
+    use balls::scheduling::{astar::AStarScheduler, schedulers::Dijkstra};
+
+    // One cost layer takes over 4,096 expansions, so its batches are wide enough to run in parallel.
+    let graph = graph_for("fn F(a, b, c, d, e, f, g, h, i, j) -> (a, c, b) {}", "F");
+    let (steps, _) = Dijkstra.schedule(&graph, 1024);
+    assert_eq!(verify_swap_witness(&graph, 1024, &steps), Ok(3));
 }
 
 #[test]
