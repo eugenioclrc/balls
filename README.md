@@ -51,14 +51,15 @@ region between `// balls-insert-start` and `// balls-insert-end`. [Merkle templa
 
 | Mode | CLI option | When to use it |
 |---|---|---|
-| Guessooor | Default | Get a schedule quickly. `--guess` tunes the heuristic (default `0.035`). Larger values favor speed and can produce more swaps. |
-| Dijkstra | `--dijkstra` | Search the backward scheduler's action graph by SWAP cost, expanding states of equal cost on all cores. Large macros can take longer. |
+| Guessooor | Default | Get a schedule quickly. It runs Dijkstra's search for up to about 10,000 expansions and falls back to a heuristic for harder macros. `--guess` tunes that heuristic (default `0.035`). Larger values favor speed and can produce more swaps. |
+| Dijkstra | `--dijkstra` | Find the fewest SWAPs in the backward scheduler's action graph, however long it takes. A lower bound on the remaining SWAPs guides the search, and states of equal cost expand on all cores. Macros that need many SWAPs can take long. |
 | SWAP proof | `--prove-swaps --max-stack-depth N` | Find the minimum SWAP count at a chosen depth. The forward oracle can produce a certificate for an independent check. |
 
 Guessooor and Dijkstra schedule the macros of a file in parallel. `RAYON_NUM_THREADS` limits the
 threads without changing the output. Both default to the EVM stack limit of 1,024. A smaller limit
 can shorten the search and can also rule out valid schedules. Use `--verbose` to see how many
-states the scheduler explored and how much time it spent on each macro.
+states the scheduler explored and how much time it spent on each macro. After a fallback, it reports
+only the heuristic search.
 
 ```sh
 balls --dijkstra --max-stack-depth 10 --verbose examples/permit_ma.balls
@@ -66,21 +67,21 @@ balls --dijkstra --max-stack-depth 10 --verbose examples/permit_ma.balls
 
 ## Benchmark against Philogy's BALLS
 
-On `permit_ma` at depth 10, Dijkstra in BALLS 0.0.4 takes **53.8 ms** against **218.8 ms** for Philogy's 0.0.1.
-That is 75% less compile time and 88% less peak memory. Both compilers
+On `permit_ma` at depth 10, Dijkstra in this fork takes **5.5 ms** against **250.3 ms** for Philogy's 0.0.1.
+That is 98% less compile time and 99% less peak memory. Both compilers
 emitted two `SWAP` instructions. [Upstream revision 65b4c04](https://github.com/Philogy/balls/commit/65b4c04637dc532f18073234443e8beba1e20e3f)
 
 | Example (depth) | Scheduler | Philogy (ms) | Fork (ms) | Speedup | Peak RSS (MiB) | SWAPs |
 |---|---|---:|---:|---:|---:|---:|
-| merkle (1024) | Guessooor | 4.6 | 3.9 | 1.17× | 16.9 → 4.9 | 3 → 3 |
-| merkle (1024) | Dijkstra | 4.2 | 3.7 | 1.13× | 19.3 → 4.4 | 3 → 3 |
-| transfer_ma (1024) | Guessooor | 4.0 | 3.4 | 1.17× | 18.3 → 4.7 | 1 → 1 |
-| transfer_ma (1024) | Dijkstra | 6.9 | 3.6 | 1.95× | 55.7 → 4.3 | 1 → 1 |
-| permit_ma (10) | Guessooor | 6.2 | 5.4 | 1.16× | 30.6 → 7.0 | 3 → 3 |
-| permit_ma (10) | Dijkstra | 218.8 | 53.8 | 4.07× | 342.2 → 42.7 | 2 → 2 |
+| merkle (1024) | Guessooor | 5.4 | 4.8 | 1.12× | 16.9 → 4.4 | 3 → 3 |
+| merkle (1024) | Dijkstra | 5.2 | 4.6 | 1.14× | 19.2 → 4.3 | 3 → 3 |
+| transfer_ma (1024) | Guessooor | 5.0 | 4.5 | 1.13× | 18.3 → 4.4 | 1 → 1 |
+| transfer_ma (1024) | Dijkstra | 8.6 | 4.5 | 1.89× | 55.4 → 4.3 | 1 → 1 |
+| permit_ma (10) | Guessooor | 7.9 | 5.3 | 1.49× | 30.6 → 4.7 | 3 → 2 |
+| permit_ma (10) | Dijkstra | 250.3 | 5.5 | 45.20× | 342.3 → 4.6 | 2 → 2 |
 
-The fork packs queued Dijkstra states, defers more expensive transitions and expands states of
-equal cost in parallel. It also preserves memory dependencies across internal calls, supports
+The fork skips Dijkstra states that cannot lead to a cheaper schedule, packs the queued ones and
+expands states of equal cost in parallel. It also preserves memory dependencies across internal calls, supports
 Huff Neo's `__ERROR` as a stack value, and can certify the minimum SWAP count for a macro's
 intermediate representation at a given depth.
 

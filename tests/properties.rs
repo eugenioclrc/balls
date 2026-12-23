@@ -121,7 +121,8 @@ fn schedules_replay_on_the_forward_model() {
             let symbols = symbols_for(source);
             let func = function(&symbols, "P");
             let (graph, sources, assignments) = gen_ir(func, &symbols);
-            let guess = Guessooor::new(0.035).try_schedule(&graph, DEPTH);
+            // The heuristic alone: `try_schedule` would run Dijkstra's search first.
+            let guess = Guessooor::new(0.035).search(&graph, DEPTH);
             let dijkstra = Dijkstra.try_schedule(&graph, DEPTH);
             prop_assert!(
                 guess.is_ok() == dijkstra.is_ok(),

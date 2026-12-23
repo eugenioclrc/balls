@@ -290,7 +290,7 @@ fn prove_swaps_reports_outcome_without_polluting_huff() {
             .unwrap()
             .matches("swap")
             .count(),
-        2
+        1
     );
 }
 
@@ -660,7 +660,6 @@ fn semantic_errors_report_their_diagnostics() {
 }
 
 #[test]
-#[ignore = "known bug: unused values make the search factorial"]
 fn unused_inputs_compile_quickly() {
     let inputs: Vec<_> = (1..=12).map(|i| format!("a{i}")).collect();
     let source = format!("fn WIDE({}) {{}}", inputs.join(", "));

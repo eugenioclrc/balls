@@ -30,7 +30,7 @@ struct Cli {
     #[clap(short, long)]
     dijkstra: bool,
 
-    #[clap(short, long, default_value_t=DEFAULT_GUESSOR_FACTOR)]
+    #[clap(short, long, default_value_t=DEFAULT_GUESSOR_FACTOR, help = "Heuristic weight of the default scheduler, used once its exact search runs out of budget")]
     guess: f32,
 
     #[clap(short, long, default_value_t=DEFAULT_COMMENT_START, help="Character offset at which the // for the stack comment starts")]

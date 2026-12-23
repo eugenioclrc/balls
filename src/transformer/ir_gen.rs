@@ -260,7 +260,11 @@ fn graph_expr(ctx: &mut SemanticContext, symbols: &Symbols, expr: &Expr) -> Comp
     }
 }
 
-fn set_blocked_count(input_ids: &[CompNodeId], output_ids: &[CompNodeId], nodes: &mut [CompNode]) {
+pub(crate) fn set_blocked_count(
+    input_ids: &[CompNodeId],
+    output_ids: &[CompNodeId],
+    nodes: &mut [CompNode],
+) {
     let total = nodes.len();
 
     let mut blocked_by = vec![0u32; total];

@@ -68,6 +68,11 @@ impl BackwardsMachine {
             }
             Action::UndoEffect(id) => self.undo_effect(info, id, steps),
             Action::Dedup(as_top_idx, other_idx) => self.dedup(info, as_top_idx, other_idx, steps),
+            Action::Settle(index) => {
+                let top_idx = self.stack.len() - 1;
+                self.stack.swap(index, top_idx);
+                steps.push(Step::Swap(top_idx - index));
+            }
         };
 
         let at_end = self.all_done();

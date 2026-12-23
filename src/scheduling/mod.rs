@@ -1,5 +1,6 @@
 pub mod actions;
 pub mod astar;
+mod bound;
 pub mod exact;
 pub mod ir;
 pub mod machine;

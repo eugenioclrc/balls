@@ -1,4 +1,5 @@
 use super::actions::get_actions;
+use super::bound::{BoundScratch, Held, SwapBound};
 use crate::scheduling::ir::IRGraph;
 use crate::scheduling::{BackwardsMachine, ScheduleInfo, Step};
 use crate::CommaSeparatable;
@@ -194,6 +195,15 @@ pub trait AStarScheduler: Sized + Sync + Send {
     }
 
     fn try_schedule(
+        self,
+        graph: &IRGraph,
+        max_stack_depth: usize,
+    ) -> Result<(Vec<Step>, SchedulingTracker), ScheduleError> {
+        self.search(graph, max_stack_depth)
+    }
+
+    /// A* guided by [`Self::estimate_remaining_cost`], which may overestimate.
+    fn search(
         mut self,
         graph: &IRGraph,
         max_stack_depth: usize,
@@ -323,23 +333,31 @@ pub trait AStarScheduler: Sized + Sync + Send {
     ) -> u32;
 }
 
-/// A state queued by [`schedule_dijkstra`], popped by lowest cost and then by most progress.
-/// `cost` starts at the state's own cost `g` and rises to the cost of its next pricier children.
+/// A state queued by [`schedule_dijkstra`], popped by lowest `cost` and then by most progress.
+/// `cost` bounds the SWAPs of any schedule through the state. It starts at `own`, which is `g`
+/// plus the lower bound on the remaining SWAPs, and rises to the cost of its next pricier children.
 struct Pending {
     cost: u32,
     blocked: u32,
+    own: u32,
     g: u32,
     state: Box<[u32]>,
 }
 
 /// Packs the stack and `blocked_by` into one allocation, with `u32::MAX` for a done node.
-fn pack(m: &BackwardsMachine) -> Box<[u32]> {
+fn pack(m: &BackwardsMachine, held: &Held) -> Box<[u32]> {
+    let held = held.0.iter().flat_map(|&w| [w as u32, (w >> 32) as u32]);
     let ids = m.stack.iter().map(|&id| id as u32);
-    ids.chain(m.blocked_by.iter().map(|b| b.unwrap_or(u32::MAX)))
+    held.chain(ids)
+        .chain(m.blocked_by.iter().map(|b| b.unwrap_or(u32::MAX)))
         .collect()
 }
 
-fn unpack(packed: &[u32], m: &mut BackwardsMachine) {
+fn unpack(packed: &[u32], m: &mut BackwardsMachine, held: &mut Held) {
+    let (words, packed) = packed.split_at(held.0.len() * 2);
+    for (i, word) in held.0.iter_mut().enumerate() {
+        *word = u64::from(words[2 * i]) | u64::from(words[2 * i + 1]) << 32;
+    }
     let (stack, blocked_by) = packed.split_at(packed.len() - m.blocked_by.len());
     m.stack.clear();
     m.stack.extend(stack.iter().map(|&id| id as usize));
@@ -426,7 +444,10 @@ struct Merged {
 struct Scratch {
     state: BackwardsMachine,
     child: BackwardsMachine,
+    held: Held,
+    child_held: Held,
     steps: Vec<Step>,
+    bound: BoundScratch,
 }
 
 struct Layer<'a> {
@@ -434,6 +455,7 @@ struct Layer<'a> {
     max_stack_depth: usize,
     explored: &'a [ExploredMap],
     start: &'a BackwardsMachine,
+    bound: &'a SwapBound,
 }
 
 impl Layer<'_> {
@@ -445,7 +467,10 @@ impl Layer<'_> {
         let mut scratch = Scratch {
             state: self.start.clone(),
             child: self.start.clone(),
+            held: Held::new(self.info.nodes.len()),
+            child_held: Held::new(self.info.nodes.len()),
             steps: Vec::new(),
+            bound: BoundScratch::default(),
         };
         let mut out = Expanded {
             next: Vec::with_capacity(chunk.len()),
@@ -469,8 +494,8 @@ impl Layer<'_> {
         s: &mut Scratch,
         out: &mut Expanded,
     ) -> Option<u32> {
-        unpack(&item.state, &mut s.state);
-        let came_from = hash_one_off(&s.state);
+        unpack(&item.state, &mut s.state, &mut s.held);
+        let came_from = hash_one_off(&(&s.state, &s.held));
         if self.get(came_from).is_some_and(|e| e.cost < item.g) {
             return None;
         }
@@ -479,14 +504,26 @@ impl Layer<'_> {
         for (action_index, action) in get_actions(self.info, &s.state).enumerate() {
             s.child.stack.clone_from(&s.state.stack);
             s.child.blocked_by.clone_from(&s.state.blocked_by);
+            s.child_held.0.clone_from(&s.held.0);
             s.steps.clear();
+            if !s.child_held.update(self.info, &s.state, &action) {
+                continue;
+            }
             let Ok(at_end) = s.child.apply(self.info, action, &mut s.steps) else {
                 continue;
             };
             if s.child.stack.len() > self.max_stack_depth {
                 continue;
             }
-            let cost = item.g + s.steps.iter().map(Step::cost).sum::<u32>();
+            let g = item.g + s.steps.iter().map(Step::cost).sum::<u32>();
+            let remaining = if at_end {
+                0
+            } else {
+                self.bound
+                    .remaining_swaps(&s.child, &s.child_held, &mut s.bound)
+            };
+            // The parent's bound also holds for schedules through the child.
+            let cost = item.own.max(g + remaining);
             if cost != item.cost {
                 if cost > item.cost {
                     next = Some(next.map_or(cost, |n: u32| n.min(cost)));
@@ -494,22 +531,23 @@ impl Layer<'_> {
                 continue;
             }
             out.explored += 1;
-            let key = hash_one_off(&s.child);
-            if self.get(key).is_some_and(|e| cost >= e.cost) {
+            let key = hash_one_off(&(&s.child, &s.child_held));
+            if self.get(key).is_some_and(|e| g >= e.cost) {
                 continue;
             }
             let pending = (!at_end).then(|| Pending {
                 cost,
                 blocked: s.child.total_blocked(),
-                g: cost,
-                state: pack(&s.child),
+                own: cost,
+                g,
+                state: pack(&s.child, &s.child_held),
             });
             out.by_shard[shard_of(key)].push(Candidate {
                 key,
                 seq: (index << 32) | action_index as u64,
                 explored: Explored {
                     came_from,
-                    cost,
+                    cost: g,
                     steps: s.steps.clone(),
                 },
                 pending,
@@ -598,39 +636,52 @@ fn search_batch(
     None
 }
 
-/// Dijkstra over the SWAP cost. The first generated end of the cheapest layer is optimal, since the
+/// Dijkstra over the SWAP cost, ordered as A* by [`SwapBound`] and without the schedules that
+/// [`Held`] rules out. The first generated end of the cheapest layer is optimal, since the
 /// final stack adjustment is part of its cost. Expansion is partial: a state only stores children
 /// of the cost it is popped at and is requeued for its pricier ones, so most children in the
 /// optimal layer are never created. States of one cost are expanded in parallel batches, and the
 /// result does not depend on the thread count.
+///
+/// Returns `None` after about `max_expanded` expansions, a count that is the same in every run.
 pub(crate) fn schedule_dijkstra(
     graph: &IRGraph,
     max_stack_depth: usize,
-) -> Result<(Vec<Step>, SchedulingTracker), ScheduleError> {
+    max_expanded: usize,
+) -> Option<Result<(Vec<Step>, SchedulingTracker), ScheduleError>> {
     let required = graph.input_ids.len().max(graph.output_ids.len());
     if required > max_stack_depth {
-        return Err(ScheduleError::EndpointTooDeep {
+        return Some(Err(ScheduleError::EndpointTooDeep {
             required,
             limit: max_stack_depth,
-        });
+        }));
     }
+    let info = ScheduleInfo::from(graph);
+    let start = BackwardsMachine::new(
+        graph.output_ids.iter().rev().cloned().collect(),
+        graph.nodes.iter().map(|node| node.blocked_by).collect(),
+    );
+    search_min_swaps(info, start, max_stack_depth, max_expanded)
+}
+
+fn search_min_swaps(
+    info: ScheduleInfo,
+    mut start: BackwardsMachine,
+    max_stack_depth: usize,
+    max_expanded: usize,
+) -> Option<Result<(Vec<Step>, SchedulingTracker), ScheduleError>> {
     let no_schedule = || ScheduleError::NoSchedule {
         limit: max_stack_depth,
     };
     let mut tracker = SchedulingTracker::default();
-    let info = ScheduleInfo::from(graph);
-    let mut start = BackwardsMachine::new(
-        graph.output_ids.iter().rev().cloned().collect(),
-        graph.nodes.iter().map(|node| node.blocked_by).collect(),
-    );
     if start.all_done() {
         let mut steps = vec![];
-        start
-            .swap_to_target(info, &mut steps)
-            .map_err(|_| no_schedule())?;
+        if start.swap_to_target(info, &mut steps).is_err() {
+            return Some(Err(no_schedule()));
+        }
         steps.reverse();
         tracker.record_end(steps.iter().map(Step::cost).sum(), 0, 0);
-        return Ok((steps, tracker));
+        return Some(Ok((steps, tracker)));
     }
 
     let mut explored: Vec<ExploredMap> = (0..SHARDS).map(|_| ExploredMap::default()).collect();
@@ -640,8 +691,9 @@ pub(crate) fn schedule_dijkstra(
         Pending {
             cost: 0,
             blocked: start.total_blocked(),
+            own: 0,
             g: 0,
-            state: pack(&start),
+            state: pack(&start, &Held::new(info.nodes.len())),
         },
     );
     let layer = Layer {
@@ -649,13 +701,22 @@ pub(crate) fn schedule_dijkstra(
         max_stack_depth,
         explored: &[],
         start: &start,
+        bound: &SwapBound::new(info),
     };
+    // Batches grow anew in every cost layer: a wide batch would slow the dive to an end.
+    let (mut layer_cost, mut layer_start) = (0, 0);
     let (cost, mut key) = loop {
-        let limit = (tracker.total_expanded / BATCH_GROWTH).clamp(1, MAX_BATCH);
-        let batch = take_batch(&mut frontier, limit);
-        if batch.is_empty() {
-            return Err(no_schedule());
+        let Some(&(lowest_cost, _)) = frontier.keys().next() else {
+            return Some(Err(no_schedule()));
+        };
+        if tracker.total_expanded > max_expanded {
+            return None;
         }
+        if lowest_cost != layer_cost {
+            (layer_cost, layer_start) = (lowest_cost, tracker.total_expanded);
+        }
+        let limit = ((tracker.total_expanded - layer_start) / BATCH_GROWTH).clamp(1, MAX_BATCH);
+        let batch = take_batch(&mut frontier, limit);
         let end = search_batch(&layer, batch, &mut explored, &mut frontier, &mut tracker);
         if let Some(end) = end {
             break end;
@@ -669,13 +730,183 @@ pub(crate) fn schedule_dijkstra(
         key = e.came_from;
     }
     tracker.record_end(cost, 0, explored_size);
-    Ok((steps, tracker))
+    Some(Ok((steps, tracker)))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scheduling::exact::verify_swap_witness;
+    use crate::scheduling::ir::CompNode;
     use crate::scheduling::schedulers::Dijkstra;
+    use crate::transformer::ir_gen::set_blocked_count;
+
+    /// A small deterministic generator (xorshift64*), so failures name a reproducible seed.
+    struct Random(u64);
+
+    impl Random {
+        fn below(&mut self, n: usize) -> usize {
+            self.0 ^= self.0 >> 12;
+            self.0 ^= self.0 << 25;
+            self.0 ^= self.0 >> 27;
+            (self.0.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 33) as usize % n
+        }
+    }
+
+    /// Small graphs; one in eight has enough inputs to put values out of reach of DUP and SWAP.
+    fn random_graph(random: &mut Random) -> IRGraph {
+        let inputs = if random.below(8) == 0 {
+            14 + random.below(5)
+        } else {
+            random.below(5)
+        };
+        let ops = 1 + random.below(if inputs > 5 { 3 } else { 8 });
+        let mut nodes: Vec<CompNode> = (0..inputs).map(|_| CompNode::lone(true)).collect();
+        for id in inputs..inputs + ops {
+            let values: Vec<_> = (0..id).filter(|&v| nodes[v].produces_value).collect();
+            let arity = [0, 0, 1, 1, 2, 2, 2, 3][random.below(8)];
+            let operands = (0..arity)
+                .filter(|_| !values.is_empty())
+                .map(|_| values[random.below(values.len().max(1))])
+                .collect();
+            let post = (inputs..id).filter(|_| random.below(6) == 0).collect();
+            nodes.push(CompNode::new(random.below(4) != 0, operands, post));
+        }
+        let values: Vec<_> = (0..nodes.len())
+            .filter(|&v| nodes[v].produces_value)
+            .collect();
+        let input_ids: Vec<_> = (0..inputs).rev().collect();
+        let mut output_ids: Vec<_> = (0..random.below(5))
+            .filter(|_| !values.is_empty())
+            .map(|_| values[random.below(values.len().max(1))])
+            .collect();
+        if inputs > 5 {
+            // Many dropped inputs would make the plain search explode.
+            output_ids.extend(&input_ids);
+            let (a, b) = (random.below(inputs), random.below(output_ids.len()));
+            output_ids.swap(a, b);
+        }
+        set_blocked_count(&input_ids, &output_ids, &mut nodes);
+        let variants = nodes
+            .iter()
+            .map(|node| (node.operands.len() == 2 && random.below(3) == 0).then(|| vec![1, 0]))
+            .collect();
+        IRGraph {
+            input_ids,
+            output_ids,
+            nodes,
+            variants,
+        }
+    }
+
+    fn cost(info: ScheduleInfo, start: &BackwardsMachine, depth: usize) -> Option<u32> {
+        let found = search_min_swaps(info, start.clone(), depth, usize::MAX)?.ok()?;
+        Some(found.1.final_cost)
+    }
+
+    /// The minimum SWAPs by plain Dijkstra, or `Err` once it takes more than `limit` states.
+    fn plain_cost(
+        info: ScheduleInfo,
+        start: &BackwardsMachine,
+        depth: usize,
+        limit: usize,
+    ) -> Result<Option<u32>, ()> {
+        let mut best = HashMap::from([(start.clone(), 0)]);
+        let mut queue = BTreeMap::from([(0, vec![(start.clone(), start.all_done())])]);
+        while let Some((cost, states)) = queue.pop_first() {
+            let mut states = states;
+            while let Some((state, at_end)) = states.pop() {
+                if best[&state] < cost {
+                    continue;
+                }
+                if at_end {
+                    return Ok(Some(cost));
+                }
+                for action in get_actions(info, &state) {
+                    let (mut child, mut steps) = (state.clone(), vec![]);
+                    let Ok(at_end) = child.apply(info, action, &mut steps) else {
+                        continue;
+                    };
+                    let child_cost = cost + steps.iter().map(Step::cost).sum::<u32>();
+                    let known = best.get(&child).is_some_and(|&c| c <= child_cost);
+                    if known || child.stack.len() > depth {
+                        continue;
+                    }
+                    if best.len() == limit {
+                        return Err(());
+                    }
+                    best.insert(child.clone(), child_cost);
+                    if child_cost == cost {
+                        states.push((child, at_end));
+                    } else {
+                        queue.entry(child_cost).or_default().push((child, at_end));
+                    }
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    #[test]
+    fn bounded_search_matches_plain_dijkstra() {
+        const LIMIT: usize = 1_000;
+        let (mut compared, mut with_swaps, mut exact_sum, mut bound_sum) = (0, 0, 0, 0);
+        for seed in 1..=100 {
+            let mut random = Random(seed);
+            (0..8).for_each(|_| {
+                random.below(2);
+            });
+            let graph = random_graph(&mut random);
+            let info = ScheduleInfo::from(&graph);
+            let bound = SwapBound::new(info);
+            let ends = graph.input_ids.len().max(graph.output_ids.len());
+            let depth = [ends + random.below(4), 1024][random.below(2)];
+            // Compare from the start and from every state of a random walk.
+            let mut state = BackwardsMachine::new(
+                graph.output_ids.iter().rev().copied().collect(),
+                graph.nodes.iter().map(|node| node.blocked_by).collect(),
+            );
+            if plain_cost(info, &state, depth, LIMIT).is_ok_and(|cost| cost.is_some()) {
+                let (steps, tracker) = Dijkstra.schedule(&graph, depth);
+                let replayed = verify_swap_witness(&graph, depth, &steps);
+                assert_eq!(replayed, Ok(tracker.final_cost), "seed {seed}: {graph:?}");
+            }
+            while !state.all_done() && state.stack.len() <= depth {
+                if let Ok(exact) = plain_cost(info, &state, depth, LIMIT) {
+                    let context = || format!("seed {seed}, depth {depth}: {state:?} in {graph:?}");
+                    assert_eq!(cost(info, &state, depth), exact, "{}", context());
+                    let held = Held::new(graph.nodes.len());
+                    let scratch = &mut BoundScratch::default();
+                    let remaining = bound.remaining_swaps(&state, &held, scratch);
+                    if let Some(exact) = exact {
+                        assert!(remaining <= exact, "{}", context());
+                        with_swaps += u32::from(exact > 0);
+                        exact_sum += exact;
+                        bound_sum += remaining;
+                    }
+                    compared += 1;
+                }
+                let actions: Vec<_> = get_actions(info, &state).collect();
+                let Some(action) = actions.get(random.below(actions.len().max(1))) else {
+                    break;
+                };
+                if state.apply(info, action.clone(), &mut vec![]).is_err() {
+                    break;
+                }
+            }
+        }
+        eprintln!(
+            "{compared} states, {with_swaps} need SWAPs, bound covers {bound_sum} of {exact_sum}"
+        );
+        assert!(with_swaps > 0);
+    }
+
+    #[test]
+    fn exact_search_gives_up_after_its_budget() {
+        let graph = random_graph(&mut Random(1));
+        assert!(schedule_dijkstra(&graph, 1024, usize::MAX).is_some());
+        assert!(schedule_dijkstra(&graph, 1024, 0).is_none());
+    }
 
     #[test]
     fn scheduler_reservation_is_bounded() {

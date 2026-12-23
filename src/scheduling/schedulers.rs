@@ -11,7 +11,8 @@ impl AStarScheduler for Dijkstra {
         graph: &IRGraph,
         max_stack_depth: usize,
     ) -> Result<(Vec<Step>, SchedulingTracker), ScheduleError> {
-        schedule_dijkstra(graph, max_stack_depth)
+        schedule_dijkstra(graph, max_stack_depth, usize::MAX)
+            .expect("the search has no expansion limit")
     }
 
     fn estimate_remaining_cost(
@@ -33,7 +34,20 @@ impl Guessooor {
     }
 }
 
+/// Expansions the exact search may take before [`Guessooor`] falls back to its heuristic.
+const EXACT_BUDGET: usize = 10_000;
+
 impl AStarScheduler for Guessooor {
+    /// Returns an optimal schedule when the exact search finds one quickly.
+    fn try_schedule(
+        self,
+        graph: &IRGraph,
+        max_stack_depth: usize,
+    ) -> Result<(Vec<Step>, SchedulingTracker), ScheduleError> {
+        schedule_dijkstra(graph, max_stack_depth, EXACT_BUDGET)
+            .unwrap_or_else(|| self.search(graph, max_stack_depth))
+    }
+
     fn estimate_remaining_cost(
         &self,
         _info: ScheduleInfo,

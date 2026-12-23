@@ -8,6 +8,19 @@ pub enum Action {
     Dedup(usize, usize),
     UndoEffect(CompNodeId),
     UndoComp(CompNodeId, usize, bool),
+    /// Swaps a finished input on top of the stack into its place on the input stack.
+    Settle(usize),
+}
+
+/// Index a finished input on top of the stack has to move to. Doing this before the search ends lets
+/// later pops and effects cover the input that the swap brings up.
+fn settle_index(info: ScheduleInfo, machine: &BackwardsMachine) -> Option<usize> {
+    let (top, rest) = machine.stack.split_last()?;
+    if machine.blocked_by[*top].is_some() {
+        return None;
+    }
+    let index = info.target_input_stack.iter().position(|id| id == top)?;
+    (index < rest.len() && rest.len() - index <= 16).then_some(index)
 }
 
 pub fn get_actions<'a>(
@@ -64,4 +77,5 @@ pub fn get_actions<'a>(
                 })
                 .flatten(),
         )
+        .chain(settle_index(info, machine).map(Action::Settle))
 }

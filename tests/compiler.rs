@@ -322,6 +322,33 @@ fn dijkstra_finds_minimum_swaps_for_permit() {
 }
 
 #[test]
+fn default_scheduler_finds_minimum_swaps_for_permit() {
+    use balls::scheduling::exact::verify_swap_witness;
+    use balls::scheduling::{astar::AStarScheduler, schedulers::Guessooor};
+
+    let graph = graph_for(include_str!("../examples/permit_ma.balls"), "PERMIT");
+    let guess = || Guessooor::new(0.035);
+    let (steps, _) = guess().schedule(&graph, 1024);
+    assert_eq!(verify_swap_witness(&graph, 1024, &steps), Ok(2));
+    // The heuristic alone needs one more, so the default comes from the exact search.
+    let (steps, _) = guess().search(&graph, 1024).unwrap();
+    assert_eq!(verify_swap_witness(&graph, 1024, &steps), Ok(3));
+}
+
+#[test]
+fn schedulers_settle_finished_inputs_before_the_end() {
+    use balls::scheduling::exact::verify_swap_witness;
+    use balls::scheduling::{astar::AStarScheduler, schedulers::Dijkstra};
+
+    let source = include_str!("fixtures/min_swaps.balls");
+    for name in ["EX", "KEEP_MIDDLE"] {
+        let graph = graph_for(source, name);
+        let (steps, _) = Dijkstra.schedule(&graph, 1024);
+        assert_eq!(verify_swap_witness(&graph, 1024, &steps), Ok(1), "{name}");
+    }
+}
+
+#[test]
 fn comments_and_blank_sources_lex() {
     for (source, tokens) in [
         ("fn A() {} // c", 6),
@@ -350,8 +377,9 @@ fn guessooor_accepts_any_guess_factor() {
         "MACRO",
     );
     for factor in [f32::INFINITY, 1e30, f32::NAN, -5.0, 0.0] {
+        // `try_schedule` would answer with the exact search and never use the factor.
         let (steps, _) = Guessooor::new(factor)
-            .try_schedule(&graph, 1024)
+            .search(&graph, 1024)
             .unwrap_or_else(|err| panic!("{factor}: {err}"));
         assert!(
             verify_swap_witness(&graph, 1024, &steps).is_ok(),
